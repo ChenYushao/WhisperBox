@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+
+import argparse
+import asyncio
+import logging
+import sys
+import os
+from pathlib import Path
+from typing import List, Optional
+
+from .config import config
+from .batch_processor import BatchProcessor, ProcessingTask
+from .post_processor import PostProcessor
+from .status_tracker import StatusTracker
+
+def setup_logging():
+    log_config = config.get('logging', {})
+    
+    log_level = getattr(logging, log_config.get('level', 'INFO').upper())
+    log_format = log_config.get('format', '%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+    
+    # 設定根日誌器
+    logging.basicConfig(
+        level=log_level,
+        format=log_format,
+        handlers=[
+            logging.StreamHandler(sys.stdout)
+        ]
+    )
+    
+    # 如果設定了日誌檔案，也輸出到檔案
+    log_file = log_config.get('file')
+    if log_file:
+        file_handler = logging.FileHandler(log_file, encoding='utf-8')
+        file_handler.setFormatter(logging.Formatter(log_format))
+        logging.getLogger().addHandler(file_handler)
+    
+    # 設定 FFmpeg 和 Whisper 的日誌等級
+    logging.getLogger('whisper').setLevel(logging.WARNING)
+    logging.getLogger('ffmpeg').setLevel(logging.WARNING)
+
+async def process_course(args):
+    course_name = args.course
+    input_dir = f"courses/{course_name}/input"
+    
+    if not os.path.exists(input_dir):
+        print(f"錯誤: 課程目錄不存在 - {input_dir}")
+        return 1
+    
+    # 初始化處理器
+    processor = BatchProcessor(course_name)
+    post_processor = PostProcessor(course_name)
+    status_tracker = StatusTracker()
+    
+    try:
+        # 掃描輸入目錄
+        print(f"掃描課程目錄: {input_dir}")
+        tasks = processor.scan_input_directory(input_dir)
+        
+        if not tasks:
+            print("沒有找到音檔")
+            return 0
+        
+        print(f"找到 {len(tasks)} 個音檔待處理")
+        
+        # 檢查是否需要恢復失敗的任務
+        if args.resume:
+            failed_tasks = processor.resume_failed_tasks()
+            if failed_tasks:
+                print(f"發現 {len(failed_tasks)} 個失敗任務，將重新處理")
+                tasks.extend(failed_tasks)
+        
+        # 開始批次處理
+        print("開始批次轉錄處理...")
+        results = await processor.process_batch(tasks)
+        
+        # 顯示轉錄結果
+        successful_tasks = []
+        for task_id, result in results.items():
+            if not result.startswith("錯誤:"):
+                successful_tasks.append((task_id, result))
+                print(f"✓ {task_id}: {result}")
+            else:
+                print(f"✗ {task_id}: {result}")
+        
+        # 後處理
+        if args.post_process and successful_tasks:
+            print("\n開始後處理...")
+            
+            for task_id, raw_file in successful_tasks:
+                try:
+                    # 檢查是否有對應的 PDF 檔案
+                    pdf_content = None
+                    task_info = status_tracker.get_task_status(task_id)
+                    if task_info and task_info.get('pdf_file'):
+                        pdf_file = task_info['pdf_file']
+                        if os.path.exists(pdf_file):
+                            # 這裡應該實作 PDF 讀取功能
+                            print(f"發現 PDF 檔案: {pdf_file}")
+                    
+                    # 執行後處理
+                    processed_file = post_processor.process_transcription(raw_file, pdf_content)
+                    print(f"✓ 後處理完成: {processed_file}")
+                    
+                    # 產生摘要
+                    if args.generate_summary:
+                        summary_file = post_processor.create_summary(processed_file)
+                        print(f"✓ 摘要產生: {summary_file}")
+                        
+                except Exception as e:
+                    print(f"✗ 後處理失敗 {task_id}: {e}")
+        
+        # 顯示處理摘要
+        summary = status_tracker.get_processing_summary()
+        print(f"\n處理摘要:")
+        print(f"總任務數: {summary['total_tasks']}")
+        print(f"成功: {summary['status_breakdown'].get('completed', 0)}")
+        print(f"失敗: {summary['status_breakdown'].get('failed', 0)}")
+        
+        return 0
+        
+    except KeyboardInterrupt:
+        print("\n處理被中斷")
+        return 1
+    except Exception as e:
+        print(f"處理過程發生錯誤: {e}")
+        logging.exception("處理過程發生錯誤")
+        return 1
+
+def show_status(args):
+    status_tracker = StatusTracker()
+    
+    if args.task_id:
+        # 顯示特定任務狀態
+        task_status = status_tracker.get_task_status(args.task_id)
+        if task_status:
+            print(f"任務: {args.task_id}")
+            print(f"狀態: {task_status.get('status')}")
+            print(f"階段: {task_status.get('stage')}")
+            print(f"進度: {task_status.get('progress', 0):.1f}%")
+            print(f"更新時間: {task_status.get('updated_at')}")
+            
+            details = task_status.get('details', {})
+            if details:
+                print("詳細資訊:")
+                for key, value in details.items():
+                    print(f"  {key}: {value}")
+        else:
+            print(f"找不到任務: {args.task_id}")
+    else:
+        # 顯示整體狀態摘要
+        summary = status_tracker.get_processing_summary()
+        
+        print("WhisperBox 處理狀態摘要")
+        print("=" * 40)
+        print(f"總任務數: {summary['total_tasks']}")
+        print()
+        
+        print("狀態統計:")
+        for status, count in summary['status_breakdown'].items():
+            print(f"  {status}: {count}")
+        print()
+        
+        # 活動中任務
+        if summary['active_tasks']:
+            print("處理中任務:")
+            for task in summary['active_tasks']:
+                print(f"  {task['task_id']}: {task['stage']} ({task['progress']:.1f}%)")
+            print()
+        
+        # 最近完成
+        if summary['recent_completions']:
+            print("最近完成:")
+            for task in summary['recent_completions']:
+                print(f"  {task['task_id']}: {task['completed_at']}")
+            print()
+        
+        # 失敗任務
+        if summary['failed_tasks']:
+            print("失敗任務:")
+            for task in summary['failed_tasks']:
+                print(f"  {task['task_id']}: {task['error']}")
+
+def cleanup(args):
+    status_tracker = StatusTracker()
+    
+    days = args.days or 7
+    removed_count = status_tracker.cleanup_completed_tasks(days)
+    
+    print(f"清理了 {removed_count} 個 {days} 天前的舊任務記錄")
+
+def export_report(args):
+    status_tracker = StatusTracker()
+    
+    output_file = args.output
+    report_file = status_tracker.export_status_report(output_file)
+    
+    print(f"狀態報告已輸出到: {report_file}")
+
+def list_courses(args):
+    courses_dir = Path("courses")
+    
+    if not courses_dir.exists():
+        print("courses 目錄不存在")
+        return
+    
+    print("可用課程:")
+    for course_dir in courses_dir.iterdir():
+        if course_dir.is_dir():
+            input_dir = course_dir / "input"
+            audio_files = []
+            
+            if input_dir.exists():
+                supported_formats = {'.mp3', '.wav', '.m4a', '.flac', '.aac', '.ogg'}
+                for ext in supported_formats:
+                    audio_files.extend(input_dir.glob(f"*{ext}"))
+            
+            print(f"  {course_dir.name}: {len(audio_files)} 個音檔")
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="WhisperBox - 語音轉文字處理工具",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+使用範例:
+  # 處理紫微斗數課程
+  python -m src.main process ziwei-astrology
+  
+  # 處理並進行後處理
+  python -m src.main process ziwei-astrology --post-process
+  
+  # 恢復失敗的任務
+  python -m src.main process ziwei-astrology --resume
+  
+  # 查看狀態
+  python -m src.main status
+  
+  # 列出所有課程
+  python -m src.main list-courses
+        """)
+    
+    subparsers = parser.add_subparsers(dest='command', help='可用指令')
+    
+    # process 指令
+    process_parser = subparsers.add_parser('process', help='處理課程音檔')
+    process_parser.add_argument('course', help='課程名稱')
+    process_parser.add_argument('--post-process', action='store_true', help='執行後處理')
+    process_parser.add_argument('--generate-summary', action='store_true', help='產生摘要')
+    process_parser.add_argument('--resume', action='store_true', help='恢復失敗的任務')
+    
+    # status 指令
+    status_parser = subparsers.add_parser('status', help='查看處理狀態')
+    status_parser.add_argument('--task-id', help='查看特定任務狀態')
+    
+    # cleanup 指令
+    cleanup_parser = subparsers.add_parser('cleanup', help='清理舊任務記錄')
+    cleanup_parser.add_argument('--days', type=int, default=7, help='保留天數 (預設: 7)')
+    
+    # export 指令
+    export_parser = subparsers.add_parser('export', help='輸出狀態報告')
+    export_parser.add_argument('--output', help='輸出檔案路徑')
+    
+    # list-courses 指令
+    list_parser = subparsers.add_parser('list-courses', help='列出所有課程')
+    
+    args = parser.parse_args()
+    
+    if not args.command:
+        parser.print_help()
+        return 1
+    
+    # 設定日誌
+    setup_logging()
+    
+    # 確保必要目錄存在
+    config.ensure_directories()
+    
+    # 執行指令
+    try:
+        if args.command == 'process':
+            return asyncio.run(process_course(args))
+        elif args.command == 'status':
+            show_status(args)
+            return 0
+        elif args.command == 'cleanup':
+            cleanup(args)
+            return 0
+        elif args.command == 'export':
+            export_report(args)
+            return 0
+        elif args.command == 'list-courses':
+            list_courses(args)
+            return 0
+        else:
+            print(f"未知指令: {args.command}")
+            return 1
+    except Exception as e:
+        logging.exception(f"執行指令失敗: {args.command}")
+        print(f"執行失敗: {e}")
+        return 1
+
+if __name__ == '__main__':
+    sys.exit(main())

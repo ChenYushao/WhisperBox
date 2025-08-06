@@ -1,0 +1,265 @@
+import os
+import asyncio
+import concurrent.futures
+from pathlib import Path
+from typing import List, Dict, Optional
+import logging
+from dataclasses import dataclass
+from .config import config
+from .audio_splitter import AudioSplitter
+from .transcriber import WhisperTranscriber
+from .status_tracker import StatusTracker
+
+logger = logging.getLogger(__name__)
+
+@dataclass
+class ProcessingTask:
+    audio_file: str
+    pdf_file: Optional[str]
+    course_name: str
+    task_id: str
+    priority: int = 0
+
+class BatchProcessor:
+    def __init__(self, course_name: str):
+        self.course_name = course_name
+        self.processing_config = config.get_processing_config()
+        self.max_concurrent = self.processing_config.get('max_concurrent', 4)
+        self.resume_on_failure = self.processing_config.get('resume_on_failure', True)
+        
+        self.audio_splitter = AudioSplitter()
+        self.transcriber = WhisperTranscriber()
+        self.status_tracker = StatusTracker()
+        
+        self.course_config = config.get_course_config(course_name)
+        self.course_dir = f"courses/{course_name}"
+    
+    async def process_batch(self, tasks: List[ProcessingTask]) -> Dict[str, str]:
+        logger.info(f"開始批次處理 {len(tasks)} 個檔案")
+        
+        # 初始化狀態追蹤
+        for task in tasks:
+            self.status_tracker.init_task(task.task_id, {
+                'audio_file': task.audio_file,
+                'pdf_file': task.pdf_file,
+                'course_name': task.course_name,
+                'status': 'pending'
+            })
+        
+        # 使用信號量控制並發數量
+        semaphore = asyncio.Semaphore(self.max_concurrent)
+        
+        # 建立處理任務
+        processing_tasks = [
+            self._process_single_task(semaphore, task)
+            for task in tasks
+        ]
+        
+        # 並行執行所有任務
+        results = await asyncio.gather(*processing_tasks, return_exceptions=True)
+        
+        # 整理結果
+        final_results = {}
+        for task, result in zip(tasks, results):
+            if isinstance(result, Exception):
+                logger.error(f"任務失敗 {task.task_id}: {result}")
+                final_results[task.task_id] = f"錯誤: {str(result)}"
+            else:
+                final_results[task.task_id] = result
+        
+        logger.info(f"批次處理完成，成功: {sum(1 for r in results if not isinstance(r, Exception))} 個")
+        return final_results
+    
+    async def _process_single_task(self, semaphore: asyncio.Semaphore, task: ProcessingTask) -> str:
+        async with semaphore:
+            return await asyncio.get_event_loop().run_in_executor(
+                None,
+                self._process_task_sync,
+                task
+            )
+    
+    def _process_task_sync(self, task: ProcessingTask) -> str:
+        try:
+            logger.info(f"處理任務: {task.task_id}")
+            
+            # 更新狀態為處理中
+            self.status_tracker.update_task_status(task.task_id, 'processing', {
+                'stage': 'starting'
+            })
+            
+            # 檢查是否需要恢復處理
+            if self.resume_on_failure:
+                existing_result = self._check_existing_result(task)
+                if existing_result:
+                    logger.info(f"發現已完成的結果: {task.task_id}")
+                    return existing_result
+            
+            # 步驟1: 音檔切分
+            self.status_tracker.update_task_status(task.task_id, 'processing', {
+                'stage': 'splitting'
+            })
+            
+            temp_dir = f"{self.course_dir}/temp/{Path(task.audio_file).stem}"
+            Path(temp_dir).mkdir(parents=True, exist_ok=True)
+            
+            chunks = self.audio_splitter.split_audio(
+                task.audio_file,
+                temp_dir,
+                task.course_name
+            )
+            
+            if not chunks:
+                raise Exception("音檔切分失敗")
+            
+            # 步驟2: 取得區塊資訊
+            chunk_info = self.audio_splitter.get_chunk_info(chunks)
+            
+            # 步驟3: 轉錄處理
+            self.status_tracker.update_task_status(task.task_id, 'processing', {
+                'stage': 'transcribing',
+                'total_chunks': len(chunks),
+                'completed_chunks': 0
+            })
+            
+            transcriptions = []
+            for i, (chunk_file, start_time, end_time) in enumerate(chunk_info):
+                try:
+                    result = self.transcriber.transcribe_audio(chunk_file, start_time)
+                    transcriptions.append(result)
+                    
+                    self.status_tracker.update_task_status(task.task_id, 'processing', {
+                        'stage': 'transcribing',
+                        'total_chunks': len(chunks),
+                        'completed_chunks': i + 1
+                    })
+                    
+                except Exception as e:
+                    logger.error(f"區塊轉錄失敗 {chunk_file}: {e}")
+                    transcriptions.append({
+                        'text': '',
+                        'segments': [],
+                        'error': str(e)
+                    })
+            
+            # 步驟4: 合併轉錄結果
+            self.status_tracker.update_task_status(task.task_id, 'processing', {
+                'stage': 'combining'
+            })
+            
+            combined_result = self.transcriber.combine_transcriptions(transcriptions)
+            
+            # 步驟5: 儲存原始轉錄
+            base_name = Path(task.audio_file).stem
+            raw_output_dir = f"{self.course_dir}/output/raw"
+            Path(raw_output_dir).mkdir(parents=True, exist_ok=True)
+            
+            raw_output_file = f"{raw_output_dir}/{base_name}.txt"
+            self.transcriber.save_transcription(
+                combined_result,
+                raw_output_file,
+                'txt'
+            )
+            
+            # 儲存 JSON 格式（含詳細資訊）
+            json_output_file = f"{raw_output_dir}/{base_name}.json"
+            self.transcriber.save_transcription(
+                combined_result,
+                json_output_file,
+                'json'
+            )
+            
+            # 步驟6: 清理暫存檔案
+            if config.get('processing.temp_cleanup', False):
+                self.audio_splitter.cleanup_chunks(chunks)
+                try:
+                    os.rmdir(temp_dir)
+                except OSError:
+                    pass
+            
+            # 更新狀態為完成
+            self.status_tracker.update_task_status(task.task_id, 'completed', {
+                'output_file': raw_output_file,
+                'json_file': json_output_file,
+                'total_chunks': len(chunks),
+                'transcription_length': len(combined_result.get('text', ''))
+            })
+            
+            logger.info(f"任務完成: {task.task_id}")
+            return raw_output_file
+            
+        except Exception as e:
+            # 更新狀態為失敗
+            self.status_tracker.update_task_status(task.task_id, 'failed', {
+                'error': str(e)
+            })
+            logger.error(f"任務失敗 {task.task_id}: {e}")
+            raise
+    
+    def _check_existing_result(self, task: ProcessingTask) -> Optional[str]:
+        base_name = Path(task.audio_file).stem
+        raw_output_file = f"{self.course_dir}/output/raw/{base_name}.txt"
+        
+        if os.path.exists(raw_output_file):
+            # 檢查檔案是否完整
+            try:
+                with open(raw_output_file, 'r', encoding='utf-8') as f:
+                    content = f.read().strip()
+                    if content:  # 檔案有內容
+                        return raw_output_file
+            except Exception:
+                pass
+        
+        return None
+    
+    def scan_input_directory(self, input_dir: str) -> List[ProcessingTask]:
+        input_path = Path(input_dir)
+        if not input_path.exists():
+            raise FileNotFoundError(f"輸入目錄不存在: {input_dir}")
+        
+        tasks = []
+        supported_formats = {'.mp3', '.wav', '.m4a', '.flac', '.aac', '.ogg'}
+        
+        # 掃描音檔
+        audio_files = []
+        for ext in supported_formats:
+            audio_files.extend(input_path.glob(f"*{ext}"))
+        
+        # 建立處理任務
+        for audio_file in audio_files:
+            # 尋找對應的 PDF 檔案
+            pdf_file = None
+            pdf_path = audio_file.with_suffix('.pdf')
+            if pdf_path.exists():
+                pdf_file = str(pdf_path)
+            
+            task_id = f"{self.course_name}_{audio_file.stem}"
+            
+            tasks.append(ProcessingTask(
+                audio_file=str(audio_file),
+                pdf_file=pdf_file,
+                course_name=self.course_name,
+                task_id=task_id
+            ))
+        
+        logger.info(f"掃描到 {len(tasks)} 個音檔待處理")
+        return tasks
+    
+    def get_processing_status(self) -> Dict[str, Dict]:
+        return self.status_tracker.get_all_status()
+    
+    def resume_failed_tasks(self) -> List[ProcessingTask]:
+        all_status = self.status_tracker.get_all_status()
+        failed_tasks = []
+        
+        for task_id, status_data in all_status.items():
+            if status_data.get('status') == 'failed':
+                # 重建任務物件
+                task = ProcessingTask(
+                    audio_file=status_data.get('audio_file', ''),
+                    pdf_file=status_data.get('pdf_file'),
+                    course_name=status_data.get('course_name', self.course_name),
+                    task_id=task_id
+                )
+                failed_tasks.append(task)
+        
+        return failed_tasks

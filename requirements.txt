@@ -1,0 +1,40 @@
+# WhisperBox 依賴套件
+
+# 核心語音轉錄
+openai-whisper>=20231117
+torch>=2.0.0
+torchaudio>=2.0.0
+
+# 音檔處理
+pydub>=0.25.1
+librosa>=0.10.0
+
+# 設定檔處理
+PyYAML>=6.0
+
+# PDF 處理 (可選)
+PyPDF2>=3.0.0
+pdfplumber>=0.9.0
+
+# 進度顯示
+tqdm>=4.64.0
+
+# 並行處理
+aiofiles>=23.0.0
+
+# 日誌處理
+colorlog>=6.7.0
+
+# 文字處理
+regex>=2023.0.0
+jieba>=0.42.1
+
+# 系統工具
+psutil>=5.9.0
+pathlib2>=2.3.7
+
+# 開發和測試 (可選)
+pytest>=7.0.0
+pytest-asyncio>=0.21.0
+black>=23.0.0
+flake8>=6.0.0

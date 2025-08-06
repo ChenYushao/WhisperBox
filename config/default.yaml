@@ -1,0 +1,36 @@
+# WhisperBox 預設配置
+whisper:
+  model: "large-v3"
+  language: "zh"
+  task: "transcribe"
+  fp16: true
+  device: "auto"  # auto, cpu, cuda, mps
+
+audio:
+  chunk_duration: 1800  # 30分鐘 (秒)
+  overlap_duration: 30   # 重疊時間 (秒)
+  sample_rate: 16000
+  format: "wav"
+  quality: "high"
+
+processing:
+  max_concurrent: 4      # 同時處理的檔案數
+  temp_cleanup: false    # 是否自動清理暫存檔
+  resume_on_failure: true
+  output_format: "txt"   # txt, srt, vtt
+
+courses:
+  ziwei-astrology:
+    keywords_file: "courses/ziwei-astrology/keywords/keywords.txt"
+    post_process: true
+    terminology_correction: true
+
+paths:
+  models_dir: "models"
+  status_dir: "status"
+  log_dir: "logs"
+
+logging:
+  level: "INFO"
+  format: "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+  file: "logs/whisperbox.log"
