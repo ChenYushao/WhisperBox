@@ -1,0 +1,134 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# PyInstaller
+*.manifest
+*.spec
+
+# Installer logs
+pip-log.txt
+pip-delete-this-directory.txt
+
+# Unit test / coverage reports
+htmlcov/
+.tox/
+.nox/
+.coverage
+.coverage.*
+.cache
+nosetests.xml
+coverage.xml
+*.cover
+.hypothesis/
+.pytest_cache/
+
+# Virtual environments
+.env
+.venv
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+
+# Jupyter Notebook
+.ipynb_checkpoints
+
+# pyenv
+.python-version
+
+# WhisperBox specific
+# 音檔和媒體檔案
+*.mp3
+*.wav
+*.m4a
+*.flac
+*.aac
+*.ogg
+*.mp4
+*.avi
+*.mov
+
+# 模型檔案
+models/
+*.pt
+*.pth
+*.bin
+
+# 處理結果和暫存檔
+courses/*/output/
+courses/*/temp/
+courses/*/status/
+status/
+logs/
+*.log
+
+# PDF 檔案（通常很大）
+*.pdf
+
+# 設定檔案（可能包含敏感資訊）
+config/local.yaml
+config/production.yaml
+.env.local
+.env.production
+
+# macOS
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# Windows
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+
+# Linux
+*~
+
+# IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# 臨時檔案
+*.tmp
+*.temp
+temp/
+tmp/
+
+# 備份檔案
+*.bak
+*.backup
+*.orig
+
+# 錯誤和除錯檔案
+*.err
+*.out
+core.*
+dump.*
