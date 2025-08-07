@@ -51,11 +51,14 @@ ENV/
 env.bak/
 venv.bak/
 
+# uv 特定檔案
+.uv_cache/
+
 # Jupyter Notebook
 .ipynb_checkpoints
 
-# pyenv
-.python-version
+# pyenv - 移除此行以讓團隊統一 Python 版本
+# .python-version
 
 # WhisperBox specific
 # 音檔和媒體檔案
