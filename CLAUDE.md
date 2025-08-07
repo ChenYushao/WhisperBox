@@ -11,45 +11,49 @@ WhisperBox 是一個專為課程音檔轉錄設計的中文語音轉文字處理
 ### 基本處理指令
 ```bash
 # 處理指定課程的音檔
-python -m src.main process <課程名稱>
+uv run python -m src.main process <課程名稱>
 
 # 處理並執行後處理（術語校正）
-python -m src.main process <課程名稱> --post-process
+uv run python -m src.main process <課程名稱> --post-process
 
 # 恢復失敗的任務
-python -m src.main process <課程名稱> --resume
+uv run python -m src.main process <課程名稱> --resume
 
 # 處理並產生摘要
-python -m src.main process <課程名稱> --post-process --generate-summary
+uv run python -m src.main process <課程名稱> --post-process --generate-summary
 ```
 
 ### 狀態管理指令
 ```bash
 # 查看整體處理狀態
-python -m src.main status
+uv run python -m src.main status
 
 # 查看特定任務狀態
-python -m src.main status --task-id <任務ID>
+uv run python -m src.main status --task-id <任務ID>
 
 # 列出所有可用課程
-python -m src.main list-courses
+uv run python -m src.main list-courses
 
 # 清理舊任務記錄（預設保留7天）
-python -m src.main cleanup --days 7
+uv run python -m src.main cleanup --days 7
 
 # 匯出狀態報告
-python -m src.main export --output <輸出檔案路徑>
+uv run python -m src.main export --output <輸出檔案路徑>
 ```
 
 ### 環境設定
 ```bash
-# 安裝相依套件
-pip install -r requirements.txt
+# 安裝專案依賴（使用 uv 自動管理虛擬環境）
+uv sync
+
+# 或者首次初始化專案
+uv init --app
+uv add openai-whisper torch PyYAML
 
 # 開發工具（可選）
-pytest                    # 執行測試
-black src/               # 格式化程式碼
-flake8 src/              # 程式碼品質檢查
+uv run pytest                    # 執行測試
+uv run black src/               # 格式化程式碼
+uv run flake8 src/              # 程式碼品質檢查
 ```
 
 ## 核心系統架構
@@ -136,7 +140,7 @@ courses/<課程名稱>/
 4. 執行處理指令
 
 ### 失敗任務恢復
-1. 使用 `python -m src.main status` 查看失敗任務
+1. 使用 `uv run python -m src.main status` 查看失敗任務
 2. 使用 `--resume` 參數重新處理失敗任務
 3. 檢查日誌檔案了解失敗原因
 
@@ -147,16 +151,19 @@ courses/<課程名稱>/
 
 ## 依賴需求
 
-### 核心依賴
+### 環境管理
+- `uv`: 現代 Python 專案和依賴管理工具（推薦安裝方式：`brew install uv`）
+- uv 會自動管理 Python 版本和虛擬環境
+
+### 核心依賴（透過 pyproject.toml 管理）
 - `openai-whisper`: 語音轉錄核心
-- `torch`, `torchaudio`: 深度學習框架
-- `pydub`, `librosa`: 音檔處理
+- `torch`: 深度學習框架
 - `PyYAML`: 設定檔處理
 
 ### 系統需求
-- Python 3.8+
-- FFmpeg（音檔處理）
-- CUDA（可選，GPU 加速）
+- Python 3.8+（uv 可自動安裝管理）
+- FFmpeg（音檔處理，需手動安裝：`brew install ffmpeg`）
+- Apple Silicon GPU（MPS）或 CUDA（可選，GPU 加速）
 
 ## 效能優化建議
 
