@@ -12,9 +12,16 @@ audio:
   sample_rate: 16000
   format: "wav"
   quality: "high"
+  
+  # 靜音檢測設定 (智能切分)
+  silence_detection:
+    enabled: true         # 啟用靜音檢測切分
+    threshold: -35        # 靜音閾值 (dB)
+    min_duration: 1.5     # 最短靜音持續時間 (秒)
+    search_window: 120    # 在目標時間前後搜尋範圍 (秒)
 
 processing:
-  max_concurrent: 4      # 同時處理的檔案數
+  max_concurrent: 1      # 同時處理的檔案數 (保守使用資源)
   temp_cleanup: false    # 是否自動清理暫存檔
   resume_on_failure: true
   output_format: "txt"   # txt, srt, vtt
