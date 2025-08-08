@@ -5,6 +5,7 @@ import asyncio
 import logging
 import sys
 import os
+from datetime import datetime
 from pathlib import Path
 from typing import List, Optional
 
@@ -13,7 +14,7 @@ from .batch_processor import BatchProcessor, ProcessingTask
 from .post_processor import PostProcessor
 from .status_tracker import StatusTracker
 
-def setup_logging():
+def setup_logging(course_name: Optional[str] = None):
     log_config = config.get('logging', {})
     
     log_level = getattr(logging, log_config.get('level', 'INFO').upper())
@@ -28,12 +29,23 @@ def setup_logging():
         ]
     )
     
-    # 如果設定了日誌檔案，也輸出到檔案
-    log_file = log_config.get('file')
-    if log_file:
-        file_handler = logging.FileHandler(log_file, encoding='utf-8')
-        file_handler.setFormatter(logging.Formatter(log_format))
-        logging.getLogger().addHandler(file_handler)
+    # 動態產生日誌檔案名稱
+    if course_name:
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        log_filename = f"{course_name}_{timestamp}.log"
+    else:
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        log_filename = f"system_{timestamp}.log"
+    
+    # 確保日誌目錄存在
+    log_dir = Path("logs")
+    log_dir.mkdir(parents=True, exist_ok=True)
+    
+    # 設定日誌檔案處理器
+    log_file = log_dir / log_filename
+    file_handler = logging.FileHandler(log_file, encoding='utf-8')
+    file_handler.setFormatter(logging.Formatter(log_format))
+    logging.getLogger().addHandler(file_handler)
     
     # 設定 FFmpeg 和 Whisper 的日誌等級
     logging.getLogger('whisper').setLevel(logging.WARNING)
@@ -102,10 +114,6 @@ async def process_course(args):
                     processed_file = post_processor.process_transcription(raw_file, pdf_content)
                     print(f"✓ 後處理完成: {processed_file}")
                     
-                    # 產生摘要
-                    if args.generate_summary:
-                        summary_file = post_processor.create_summary(processed_file)
-                        print(f"✓ 摘要產生: {summary_file}")
                         
                 except Exception as e:
                     print(f"✗ 後處理失敗 {task_id}: {e}")
@@ -245,7 +253,6 @@ def main():
     process_parser = subparsers.add_parser('process', help='處理課程音檔')
     process_parser.add_argument('course', help='課程名稱')
     process_parser.add_argument('--post-process', action='store_true', help='執行後處理')
-    process_parser.add_argument('--generate-summary', action='store_true', help='產生摘要')
     process_parser.add_argument('--resume', action='store_true', help='恢復失敗的任務')
     
     # status 指令
@@ -269,8 +276,9 @@ def main():
         parser.print_help()
         return 1
     
-    # 設定日誌
-    setup_logging()
+    # 設定日誌（針對 process 指令傳入課程名稱）
+    course_name = getattr(args, 'course', None) if args.command == 'process' else None
+    setup_logging(course_name)
     
     # 確保必要目錄存在
     config.ensure_directories()

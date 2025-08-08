@@ -4,7 +4,7 @@ whisper:
   language: "zh"
   task: "transcribe"
   fp16: true
-  device: "auto"  # auto, cpu, cuda, mps
+  device: "cpu"  # auto, cpu, cuda, mps
 
 audio:
   chunk_duration: 1800  # 30分鐘 (秒)
@@ -28,7 +28,7 @@ processing:
 
 courses:
   ziwei-astrology:
-    keywords_file: "courses/ziwei-astrology/keywords/keywords.txt"
+    keywords_file: "courses/ziwei-astrology/keywords/keywords.json"
     post_process: true
     terminology_correction: true
 
@@ -40,4 +40,3 @@ paths:
 logging:
   level: "INFO"
   format: "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
-  file: "logs/whisperbox.log"

@@ -19,8 +19,6 @@ uv run python -m src.main process <課程名稱> --post-process
 # 恢復失敗的任務
 uv run python -m src.main process <課程名稱> --resume
 
-# 處理並產生摘要
-uv run python -m src.main process <課程名稱> --post-process --generate-summary
 ```
 
 ### 狀態管理指令

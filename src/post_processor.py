@@ -273,32 +273,3 @@ class PostProcessor:
         
         return formatted_text.strip()
     
-    def create_summary(self, processed_file: str) -> str:
-        with open(processed_file, 'r', encoding='utf-8') as f:
-            content = f.read()
-        
-        # 提取關鍵資訊生成摘要
-        summary = self._extract_key_points(content)
-        
-        # 儲存摘要
-        base_name = Path(processed_file).stem
-        summary_file = f"{self.course_dir}/output/processed/{base_name}_summary.txt"
-        
-        with open(summary_file, 'w', encoding='utf-8') as f:
-            f.write(summary)
-        
-        return summary_file
-    
-    def _extract_key_points(self, content: str) -> str:
-        # 簡化版關鍵點提取
-        sentences = re.split(r'[。！？]', content)
-        
-        key_sentences = []
-        for sentence in sentences:
-            sentence = sentence.strip()
-            if len(sentence) > 10:  # 忽略過短的句子
-                # 檢查是否包含重要術語
-                if any(term in sentence for terms_list in self.keywords.values() for term in terms_list):
-                    key_sentences.append(sentence + '。')
-        
-        return '\n'.join(key_sentences[:20])  # 最多20個關鍵句
