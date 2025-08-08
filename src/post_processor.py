@@ -38,31 +38,12 @@ class PostProcessor:
             return self._get_default_keywords()
     
     def _get_default_keywords(self) -> Dict[str, List[str]]:
-        if self.course_name == 'ziwei-astrology':
-            return {
-                'stars': [
-                    '紫微', '天機', '太陽', '武曲', '天同', '廉貞', '天府',
-                    '太陰', '貪狼', '巨門', '天相', '天梁', '七殺', '破軍'
-                ],
-                'palaces': [
-                    '命宮', '兄弟宮', '夫妻宮', '子女宮', '財帛宮', '疾厄宮',
-                    '遷移宮', '奴僕宮', '官祿宮', '田宅宮', '福德宮', '父母宮'
-                ],
-                'aspects': [
-                    '化祿', '化權', '化科', '化忌', '祿存', '擎羊', '陀羅',
-                    '火星', '鈴星', '文昌', '文曲', '左輔', '右弼', '天魁', '天鉞'
-                ],
-                'elements': [
-                    '甲', '乙', '丙', '丁', '戊', '己', '庚', '辛', '壬', '癸',
-                    '子', '丑', '寅', '卯', '辰', '巳', '午', '未', '申', '酉', '戌', '亥'
-                ],
-                'concepts': [
-                    '本命盤', '大限', '流年', '流月', '流日', '四化', '三方四正',
-                    '對宮', '會照', '同宮', '加會', '廟旺利陷', '生年四化'
-                ]
-            }
-        else:
-            return {'general': []}
+        """
+        備援關鍵字，當外部關鍵字檔案不存在時使用
+        現在所有關鍵字都應該在外部檔案中定義
+        """
+        logger.info(f"使用空的預設關鍵字作為 {self.course_name} 的備援")
+        return {'general': []}
     
     def _load_terminology_map(self) -> Dict[str, str]:
         terminology_map = {}
