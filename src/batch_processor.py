@@ -121,11 +121,25 @@ class BatchProcessor:
                 'completed_chunks': 0
             })
             
+            # 建立 chunks 輸出目錄
+            base_name = Path(task.audio_file).stem
+            chunks_output_dir = f"{self.course_dir}/output/raw/chunks"
+            Path(chunks_output_dir).mkdir(parents=True, exist_ok=True)
+            
             transcriptions = []
             for i, (chunk_file, start_time, end_time) in enumerate(chunk_info):
                 try:
                     result = self.transcriber.transcribe_audio(chunk_file, start_time)
                     transcriptions.append(result)
+                    
+                    # 立即保存 chunk 結果
+                    chunk_output_file = f"{chunks_output_dir}/{base_name}_chunk_{i:03d}.txt"
+                    chunk_json_file = f"{chunks_output_dir}/{base_name}_chunk_{i:03d}.json"
+                    
+                    self.transcriber.save_transcription(result, chunk_output_file, 'txt')
+                    self.transcriber.save_transcription(result, chunk_json_file, 'json')
+                    
+                    logger.info(f"Chunk {i+1}/{len(chunks)} 完成並保存: {chunk_output_file}")
                     
                     self.status_tracker.update_task_status(task.task_id, 'processing', {
                         'stage': 'transcribing',
@@ -149,7 +163,6 @@ class BatchProcessor:
             combined_result = self.transcriber.combine_transcriptions(transcriptions)
             
             # 步驟5: 儲存原始轉錄
-            base_name = Path(task.audio_file).stem
             raw_output_dir = f"{self.course_dir}/output/raw"
             Path(raw_output_dir).mkdir(parents=True, exist_ok=True)
             

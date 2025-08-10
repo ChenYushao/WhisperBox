@@ -76,13 +76,23 @@ class AudioSplitter:
                 logger.error(f"切分失敗: 區塊 {chunk_index}")
                 break
             
-            # 下一個區塊的開始時間（含重疊）
-            start_time = end_time - self.overlap_duration
-            chunk_index += 1
-            
-            # 如果剩餘時間太短，直接處理完整區塊
-            if duration - start_time < self.overlap_duration:
+            # 如果已經到達音檔結尾，停止切分
+            if end_time >= duration:
                 break
+            
+            # 下一個區塊的開始時間（含重疊）
+            next_start_time = end_time - self.overlap_duration
+            
+            # 防止重複切分：如果下一個區塊的開始時間沒有前進，停止切分
+            if next_start_time <= start_time:
+                break
+                
+            # 如果剩餘時間太短（小於重疊時間），停止切分
+            if duration - next_start_time < self.overlap_duration:
+                break
+                
+            start_time = next_start_time
+            chunk_index += 1
         
         logger.info(f"音檔切分完成，共 {len(chunks)} 個區塊")
         return chunks

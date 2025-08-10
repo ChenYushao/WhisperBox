@@ -14,8 +14,13 @@ class WhisperTranscriber:
         self.model_name = self.whisper_config.get('model', 'large-v3')
         self.language = self.whisper_config.get('language', 'zh')
         self.task = self.whisper_config.get('task', 'transcribe')
-        self.fp16 = self.whisper_config.get('fp16', True)
         self.device = self._get_device()
+        
+        # 根據設備自動決定 FP16 設定
+        self.fp16 = self._determine_fp16()
+        
+        # 設定 CPU 線程數
+        self._setup_cpu_threads()
         
         self.model = None
         self._load_model()
@@ -32,6 +37,59 @@ class WhisperTranscriber:
                 return 'cpu'
         
         return device_config
+    
+    def _determine_fp16(self) -> bool:
+        """
+        根據設備類型自動決定是否使用 FP16
+        CPU 不支援 FP16，GPU 可以使用 FP16
+        """
+        config_fp16 = self.whisper_config.get('fp16', True)
+        
+        if self.device == 'cpu':
+            # CPU 不支援 FP16，強制使用 FP32
+            return False
+        elif self.device in ['cuda', 'mps']:
+            # GPU 可以使用 FP16，使用配置值
+            return config_fp16
+        else:
+            # 其他情況使用配置值
+            return config_fp16
+    
+    def _setup_cpu_threads(self) -> None:
+        """
+        設定和顯示 CPU 線程使用情況
+        """
+        # 獲取系統信息
+        system_cpu_count = torch.get_num_threads()  # 系統預設線程數
+        
+        # 獲取配置設定
+        processing_config = config.get_processing_config()
+        threads_config = processing_config.get('cpu_threads', 'auto')
+        
+        # 決定實際使用的線程數
+        if threads_config == 'auto':
+            # 自動模式：使用系統核心數的一半，最少2個
+            target_threads = max(2, system_cpu_count // 2)
+        else:
+            try:
+                target_threads = int(threads_config)
+                # 限制在合理範圍內
+                target_threads = max(1, min(target_threads, system_cpu_count))
+            except (ValueError, TypeError):
+                logger.warning(f"無效的線程數設定 '{threads_config}'，使用自動模式")
+                target_threads = max(2, system_cpu_count // 2)
+        
+        # 設定線程數
+        torch.set_num_threads(target_threads)
+        
+        # 顯示線程資訊
+        actual_threads = torch.get_num_threads()
+        logger.info(f"CPU 線程設定 - 系統: {system_cpu_count}核, 配置: {threads_config}, 實際使用: {actual_threads}線程")
+        
+        # 如果是 CPU 設備，提供發熱提示
+        if self.device == 'cpu':
+            heat_level = "高" if actual_threads >= 6 else "中" if actual_threads >= 4 else "低"
+            logger.info(f"發熱程度預估: {heat_level} (使用 {actual_threads} 線程)")
     
     def _load_model(self) -> None:
         try:
@@ -172,7 +230,20 @@ class WhisperTranscriber:
     
     def _save_as_txt(self, result: Dict, output_file: str) -> None:
         with open(output_file, 'w', encoding='utf-8') as f:
-            f.write(result.get('text', ''))
+            # 檢查是否有 segments 資訊，如果有就使用時間戳格式
+            segments = result.get('segments', [])
+            if segments:
+                # 使用時間戳格式
+                for segment in segments:
+                    start_time = self._format_timestamp_simple(segment.get('start', 0))
+                    end_time = self._format_timestamp_simple(segment.get('end', 0))
+                    text = segment.get('text', '').strip()
+                    
+                    if text:  # 只輸出有內容的段落
+                        f.write(f"[{start_time} - {end_time}] {text}\n\n")
+            else:
+                # 備用方案：使用純文字
+                f.write(result.get('text', ''))
     
     def _save_as_json(self, result: Dict, output_file: str) -> None:
         with open(output_file, 'w', encoding='utf-8') as f:
@@ -210,6 +281,17 @@ class WhisperTranscriber:
             return f"{hours:02d}:{minutes:02d}:{seconds:06.3f}"
         else:
             return f"{hours:02d}:{minutes:02d}:{seconds:06.3f}".replace('.', ',')
+    
+    def _format_timestamp_simple(self, seconds: float) -> str:
+        """
+        簡化的時間戳格式，用於 TXT 檔案
+        格式: HH:MM:SS
+        """
+        hours = int(seconds // 3600)
+        minutes = int((seconds % 3600) // 60)
+        seconds = int(seconds % 60)
+        
+        return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
     
     def get_model_info(self) -> Dict:
         return {

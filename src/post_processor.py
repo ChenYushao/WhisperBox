@@ -14,12 +14,17 @@ class PostProcessor:
         self.course_dir = f"courses/{course_name}"
         
         self.keywords = self._load_keywords()
+        self.common_mistakes = self._load_common_mistakes()
         self.terminology_map = self._load_terminology_map()
     
     def _load_keywords(self) -> Dict[str, List[str]]:
         keywords_file = self.course_config.get('keywords_file')
-        if not keywords_file or not Path(keywords_file).exists():
-            logger.warning(f"關鍵字檔案不存在: {keywords_file}")
+        if not keywords_file:
+            logger.error("未配置 keywords_file 路徑")
+            return self._get_default_keywords()
+        
+        if not Path(keywords_file).exists():
+            logger.error(f"關鍵字檔案不存在: {keywords_file}")
             return self._get_default_keywords()
         
         try:
@@ -39,11 +44,53 @@ class PostProcessor:
     
     def _get_default_keywords(self) -> Dict[str, List[str]]:
         """
-        備援關鍵字，當外部關鍵字檔案不存在時使用
-        現在所有關鍵字都應該在外部檔案中定義
+        當外部關鍵字檔案不存在時返回空字典，強制使用外部配置
         """
-        logger.info(f"使用空的預設關鍵字作為 {self.course_name} 的備援")
-        return {'general': []}
+        logger.warning(f"外部關鍵字配置不可用，返回空字典")
+        logger.info("請確保關鍵字檔案存在並包含完整配置")
+        return {}
+    
+    def _load_common_mistakes(self) -> Dict[str, List[str]]:
+        """
+        從關鍵字檔案中載入常見同音字錯誤映射
+        如果檔案中沒有 common_mistakes 區段，返回備援字典
+        """
+        keywords_file = self.course_config.get('keywords_file')
+        if not keywords_file:
+            logger.error("未配置 keywords_file 路徑")
+            return self._get_default_common_mistakes()
+        
+        if not Path(keywords_file).exists():
+            logger.error(f"關鍵字檔案不存在: {keywords_file}")
+            return self._get_default_common_mistakes()
+        
+        try:
+            with open(keywords_file, 'r', encoding='utf-8') as f:
+                content = f.read()
+                if keywords_file.endswith('.json'):
+                    data = json.loads(content)
+                    common_mistakes = data.get('common_mistakes', {})
+                    if common_mistakes:
+                        logger.info(f"從外部檔案載入 {len(common_mistakes)} 個同音字映射")
+                        return common_mistakes
+                    else:
+                        logger.warning("關鍵字檔案中沒有找到 common_mistakes 區段，使用預設映射")
+                        return self._get_default_common_mistakes()
+                else:
+                    logger.warning("非 JSON 格式的關鍵字檔案不支援 common_mistakes，使用預設映射")
+                    return self._get_default_common_mistakes()
+        
+        except Exception as e:
+            logger.error(f"載入同音字映射失敗: {e}，使用預設映射")
+            return self._get_default_common_mistakes()
+    
+    def _get_default_common_mistakes(self) -> Dict[str, List[str]]:
+        """
+        當外部檔案不可用時返回空字典，強制使用外部配置
+        """
+        logger.warning("外部同音字配置不可用，返回空映射")
+        logger.info("請確保關鍵字檔案包含完整的 common_mistakes 配置")
+        return {}
     
     def _load_terminology_map(self) -> Dict[str, str]:
         terminology_map = {}
@@ -59,36 +106,37 @@ class PostProcessor:
         return terminology_map
     
     def _generate_variations(self, term: str) -> List[str]:
+        """
+        生成術語的常見錯誤變體
+        現在使用外部配置的 common_mistakes 而不是硬編碼
+        """
         variations = []
         
-        # 紫微斗數常見同音字錯誤
-        common_mistakes = {
-            '紫微': ['紫薇', '子微', '紫葳'],
-            '天機': ['天基', '天積', '天幾'],
-            '武曲': ['武屈', '五曲', '武區'],
-            '廉貞': ['廉正', '廉真', '連貞'],
-            '貪狼': ['貪郎', '探狼', '貪朗'],
-            '巨門': ['距門', '具門', '巨們'],
-            '七殺': ['七煞', '七剎', '棲殺'],
-            '破軍': ['破君', '破均', '坡軍'],
-            '化祿': ['化錄', '化路', '華祿'],
-            '化權': ['化全', '化詮', '華權'],
-            '化科': ['化客', '化課', '華科'],
-            '化忌': ['化記', '化級', '華忌'],
-            '擎羊': ['青羊', '卿羊', '晴羊'],
-            '陀羅': ['駝羅', '佗羅', '托羅'],
-            '文昌': ['文常', '文倡', '文章'],
-            '文曲': ['文區', '文屈', '文取'],
-            '左輔': ['左府', '左付', '左復'],
-            '右弼': ['右必', '右畢', '右比'],
-            '天魁': ['天奎', '天葵', '天傀'],
-            '天鉞': ['天樂', '天月', '天約']
-        }
-        
-        if term in common_mistakes:
-            variations.extend(common_mistakes[term])
+        # 使用外部配置的同音字錯誤映射
+        if term in self.common_mistakes:
+            variations.extend(self.common_mistakes[term])
+            logger.debug(f"為術語 '{term}' 生成 {len(variations)} 個變體: {variations}")
         
         return variations
+    
+    def _extract_plain_text(self, text: str) -> str:
+        """
+        從時間戳格式的文字中提取純文字
+        例如: [00:00:00 - 00:00:05] 文字內容 → 文字內容
+        """
+        # 檢查是否為時間戳格式
+        timestamp_pattern = r'\[\d{2}:\d{2}:\d{2} - \d{2}:\d{2}:\d{2}\]\s*'
+        
+        if re.search(timestamp_pattern, text):
+            # 提取所有時間戳後的文字內容
+            segments = re.findall(timestamp_pattern + r'([^\[\n]+)', text)
+            # 合併所有文字段落，用空格分隔
+            plain_text = ' '.join(segment.strip() for segment in segments if segment.strip())
+            logger.info("檢測到時間戳格式，已提取純文字")
+            return plain_text
+        else:
+            # 如果不是時間戳格式，直接返回原文
+            return text
     
     def process_transcription(self, input_file: str, pdf_content: Optional[str] = None) -> str:
         try:
@@ -101,21 +149,28 @@ class PostProcessor:
             # 處理步驟
             processed_text = text
             
-            # 1. 基本清理
+            # 1. 提取純文字（如果有時間戳格式）
+            processed_text = self._extract_plain_text(processed_text)
+            
+            # 2. 基本清理
             processed_text = self._basic_cleanup(processed_text)
             
-            # 2. 術語校正
+            # 3. 術語校正
             if self.course_config.get('terminology_correction', True):
                 processed_text = self._correct_terminology(processed_text)
+                
             
-            # 3. 標點符號優化
+            # 4. 智能標點符號生成
+            processed_text = self._generate_punctuation(processed_text)
+            
+            # 5. 段落分隔
             processed_text = self._enhance_punctuation(processed_text)
             
-            # 4. PDF 內容輔助校正
+            # 6. PDF 內容輔助校正
             if pdf_content:
                 processed_text = self._pdf_assisted_correction(processed_text, pdf_content)
             
-            # 5. 格式化
+            # 7. 最終格式化
             processed_text = self._format_text(processed_text)
             
             # 儲存處理結果
@@ -148,15 +203,27 @@ class PostProcessor:
     
     def _correct_terminology(self, text: str) -> str:
         corrected_text = text
+        replacement_count = 0
+        
+        # 創建按長度降序排列的術語映射，避免短詞干擾長詞替換
+        sorted_terms = sorted(self.terminology_map.items(), 
+                             key=lambda x: len(x[0]), reverse=True)
         
         # 使用術語對應表進行替換
-        for wrong_term, correct_term in self.terminology_map.items():
-            # 使用詞邊界匹配，避免過度替換
-            pattern = r'\b' + re.escape(wrong_term) + r'\b'
-            corrected_text = re.sub(pattern, correct_term, corrected_text)
+        for wrong_term, correct_term in sorted_terms:
+            if wrong_term in corrected_text:
+                old_text = corrected_text
+                # 直接字符串替換，不使用詞邊界（中文不適用）
+                corrected_text = corrected_text.replace(wrong_term, correct_term)
+                if corrected_text != old_text:
+                    replacement_count += 1
+                    logger.debug(f"術語校正: {wrong_term} → {correct_term}")
         
         # 處理一些常見的模式錯誤
         corrected_text = self._pattern_corrections(corrected_text)
+        
+        if replacement_count > 0:
+            logger.info(f"完成術語校正，共替換 {replacement_count} 個術語")
         
         return corrected_text
     
@@ -192,6 +259,60 @@ class PostProcessor:
             '十一': '11', '十二': '12'
         }
         return num_map.get(chinese_num, chinese_num)
+    
+    def _generate_punctuation(self, text: str) -> str:
+        """
+        智能生成中文標點符號
+        基於語義和常用表達模式添加標點
+        """
+        processed_text = text
+        
+        # 1. 在疑問詞後添加問號
+        question_patterns = [
+            (r'(什麼|怎麼|為什麼|哪裡|哪個|誰|是不是|對不對|好不好|可以嗎|是嗎|呢)(\s|$)', r'\1？\2'),
+            (r'(嗎)(\s)', r'\1？\2'),
+        ]
+        
+        for pattern, replacement in question_patterns:
+            processed_text = re.sub(pattern, replacement, processed_text)
+        
+        # 2. 在結論性詞彙後添加句號
+        conclusion_patterns = [
+            (r'(所以|因此|總之|總而言之|綜上所述|由此可見)([^。！？]*?)(\s+(?:[那麼|然後|接下來|好|那|這])|$)', r'\1\2。\3'),
+            (r'(這就是|這個就是|這樣就是)([^。！？]*?)(\s+(?:[那麼|然後|接下來|好|那|這])|$)', r'\1\2。\3'),
+        ]
+        
+        for pattern, replacement in conclusion_patterns:
+            processed_text = re.sub(pattern, replacement, processed_text)
+        
+        # 3. 在語氣詞後添加逗號
+        comma_patterns = [
+            (r'(那麼|然後|接下來|另外|還有|同時|同樣的|相對來說)(\s)', r'\1，\2'),
+            (r'(比如說|例如|像是|譬如)(\s)', r'\1，\2'),
+            (r'(但是|可是|不過|然而|只是)(\s)', r'\1，\2'),
+        ]
+        
+        for pattern, replacement in comma_patterns:
+            processed_text = re.sub(pattern, replacement, processed_text)
+        
+        # 4. 在較長句子中間添加逗號（基於常見的中文句法結構）
+        # 在關係詞前添加逗號
+        processed_text = re.sub(r'([^，。！？])(\s+)(如果|當|而且|並且|以及|或者|還是)', r'\1，\3', processed_text)
+        
+        # 5. 在列舉中添加逗號
+        processed_text = re.sub(r'([^，。！？\s])(\s+)(第一|第二|第三|首先|其次|再來|最後)', r'\1，\2\3', processed_text)
+        
+        # 6. 在較長的句子結尾添加句號（如果沒有標點符號）
+        # 找到長句子（超過20字且沒有標點）並在適當位置添加句號
+        sentences = re.split(r'([。！？])', processed_text)
+        for i in range(0, len(sentences), 2):  # 處理非標點部分
+            if i < len(sentences) and len(sentences[i]) > 30:
+                # 在語義完整的地方添加句號
+                sentences[i] = re.sub(r'([^。！？，]{20,}?)(那|這|好|因為|所以)(\s)', r'\1。\2\3', sentences[i])
+        
+        processed_text = ''.join(sentences)
+        
+        return processed_text
     
     def _enhance_punctuation(self, text: str) -> str:
         # 在適當的地方加入標點符號

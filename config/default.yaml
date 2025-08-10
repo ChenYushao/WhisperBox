@@ -25,6 +25,7 @@ processing:
   temp_cleanup: false    # 是否自動清理暫存檔
   resume_on_failure: true
   output_format: "txt"   # txt, srt, vtt
+  cpu_threads: 1         # CPU 線程數: "auto" 使用系統核心數的一半, 或設定具體數字 (如 2, 4)
 
 courses:
   ziwei-astrology:
