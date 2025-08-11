@@ -169,3 +169,8 @@ courses/<課程名稱>/
 - 適當設定並行數量避免記憶體不足
 - 定期清理暫存檔案和狀態記錄
 - 針對不同音檔品質調整 Whisper 模型版本
+
+## Claude Code 協作提醒
+
+- NEVER add Claude Code attribution comments or footers to commit messages without explicit user request
+- 除非用戶明確要求，否則不要在 commit 訊息中自動加入 Claude Code 署名或標註

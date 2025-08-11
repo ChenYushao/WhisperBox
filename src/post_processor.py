@@ -138,19 +138,160 @@ class PostProcessor:
             # 如果不是時間戳格式，直接返回原文
             return text
     
+    def _process_segments_based_punctuation(self, json_data: Dict) -> str:
+        """
+        基於 JSON 轉錄數據的時間戳信息，智能生成標點符號和句子分隔
+        
+        Args:
+            json_data: Whisper 轉錄的 JSON 數據，包含 segments 信息
+            
+        Returns:
+            處理後的帶標點符號的文本
+        """
+        if not json_data.get('segments'):
+            logger.warning("JSON 數據中沒有找到 segments，使用原始文本")
+            return json_data.get('text', '')
+        
+        segments = json_data['segments']
+        processed_segments = []
+        
+        for i, segment in enumerate(segments):
+            text = segment.get('text', '').strip()
+            if not text:
+                continue
+                
+            # 獲取段落長度
+            text_length = len(text)
+            
+            # 移除已有的標點符號（除了中文標點）
+            text = re.sub(r'[^\u4e00-\u9fff\u3400-\u4dbf\w\s，。！？；：（）「」『』]', '', text)
+            text = text.strip()
+            
+            if not text:
+                continue
+            
+            # 處理語氣詞和填充詞
+            text = self._process_filler_words(text)
+            
+            # 根據文本長度決定標點符號
+            if text_length <= 15:
+                # 短段落：通常是語氣詞或簡短表達，用逗號連接
+                if not self._ends_with_punctuation(text):
+                    if self._is_sentence_ending(text) or i == len(segments) - 1:
+                        text += '。'
+                    else:
+                        text += '，'
+            elif text_length <= 35:
+                # 中等段落：獨立的句子或短語，添加句號
+                if not self._ends_with_punctuation(text):
+                    text += '。'
+            else:
+                # 長段落：添加句號
+                if not self._ends_with_punctuation(text):
+                    text += '。'
+            
+            processed_segments.append(text)
+        
+        # 合併所有段落，適當添加換行
+        result = self._combine_segments(processed_segments)
+        
+        logger.info(f"基於時間戳處理了 {len(segments)} 個語音段落")
+        return result
+    
+    def _process_filler_words(self, text: str) -> str:
+        """處理語氣詞和填充詞"""
+        # 簡化：只移除明顯的語氣詞
+        text = re.sub(r'^(呃|額|嗯)+\s*', '', text)  # 開頭語氣詞
+        text = re.sub(r'\s*(呃|額|嗯)+$', '', text)  # 結尾語氣詞
+        
+        return text.strip()
+    
+    def _ends_with_punctuation(self, text: str) -> bool:
+        """檢查文本是否以標點符號結尾"""
+        return bool(re.search(r'[。！？；：]$', text))
+    
+    def _is_sentence_ending(self, text: str) -> bool:
+        """判斷是否為句子結尾的表達"""
+        ending_patterns = [
+            r'(好|了|吧|呢|嗎|啊)$',  # 語氣助詞
+            r'(這樣|那樣|如此)$',      # 總結性詞語
+            r'(所以|因此|總之)$',      # 結論性詞語
+        ]
+        
+        for pattern in ending_patterns:
+            if re.search(pattern, text):
+                return True
+        return False
+    
+    def _process_long_segment(self, text: str) -> str:
+        """處理長段落，簡化連接詞處理"""
+        # 只處理最常見的連接詞
+        text = re.sub(r'([^，。！？])(但是|所以)', r'\1，\2', text)
+        
+        return text
+    
+    def _combine_segments(self, segments: List[str]) -> str:
+        """合併處理後的段落，適當添加換行"""
+        if not segments:
+            return ''
+        
+        result_lines = []
+        current_line = []
+        current_length = 0
+        
+        for i, segment in enumerate(segments):
+            segment_length = len(segment)
+            
+            # 檢查是否應該換行的標點符號
+            should_break = segment.endswith(('。', '！', '？', '；'))
+            
+            # 添加段落到當前行
+            current_line.append(segment)
+            current_length += segment_length
+            
+            # 決定是否換行
+            if should_break:
+                # 以句號、感嘆號、問號、分號結尾時換行
+                result_lines.append(''.join(current_line))
+                current_line = []
+                current_length = 0
+            elif current_length > 50:
+                # 當前行太長時強制換行（調整為50字符，更適合中文）
+                result_lines.append(''.join(current_line))
+                current_line = []
+                current_length = 0
+        
+        # 處理最後一行
+        if current_line:
+            result_lines.append(''.join(current_line))
+        
+        return '\n'.join(result_lines)
+    
     def process_transcription(self, input_file: str, pdf_content: Optional[str] = None) -> str:
         try:
-            # 讀取轉錄文本
-            with open(input_file, 'r', encoding='utf-8') as f:
-                text = f.read()
-            
             logger.info(f"開始後處理: {input_file}")
             
-            # 處理步驟
-            processed_text = text
+            # 檢測是否為 JSON 格式並讀取數據
+            input_path = Path(input_file)
+            is_json_format = input_path.suffix.lower() == '.json'
             
-            # 1. 提取純文字（如果有時間戳格式）
-            processed_text = self._extract_plain_text(processed_text)
+            if is_json_format:
+                # 讀取 JSON 格式的轉錄文件
+                with open(input_file, 'r', encoding='utf-8') as f:
+                    json_data = json.load(f)
+                
+                # 優先使用基於時間戳的標點符號處理
+                if json_data.get('segments'):
+                    logger.info("使用基於時間戳的標點符號處理")
+                    processed_text = self._process_segments_based_punctuation(json_data)
+                else:
+                    # 如果沒有 segments，使用原始文本
+                    processed_text = json_data.get('text', '')
+            else:
+                # 讀取純文字格式的轉錄文件（向後兼容）
+                with open(input_file, 'r', encoding='utf-8') as f:
+                    text = f.read()
+                processed_text = self._extract_plain_text(text)
             
             # 2. 基本清理
             processed_text = self._basic_cleanup(processed_text)
@@ -158,23 +299,16 @@ class PostProcessor:
             # 3. 術語校正
             if self.course_config.get('terminology_correction', True):
                 processed_text = self._correct_terminology(processed_text)
-                
             
-            # 4. 智能標點符號生成
-            processed_text = self._generate_punctuation(processed_text)
-            
-            # 5. 段落分隔
-            processed_text = self._enhance_punctuation(processed_text)
-            
-            # 6. PDF 內容輔助校正
+            # 4. PDF 內容輔助校正
             if pdf_content:
                 processed_text = self._pdf_assisted_correction(processed_text, pdf_content)
             
-            # 7. 最終格式化
+            # 5. 最終格式化
             processed_text = self._format_text(processed_text)
             
             # 儲存處理結果
-            base_name = Path(input_file).stem
+            base_name = input_path.stem
             processed_dir = f"{self.course_dir}/output/processed"
             Path(processed_dir).mkdir(parents=True, exist_ok=True)
             
@@ -190,8 +324,9 @@ class PostProcessor:
             raise
     
     def _basic_cleanup(self, text: str) -> str:
-        # 移除多餘的空白
-        text = re.sub(r'\s+', ' ', text)
+        # 移除多餘的空白，但保留換行符
+        text = re.sub(r'[^\S\n]+', ' ', text)  # 壓縮空格但保留換行
+        text = re.sub(r'\n\n+', '\n\n', text)  # 清理多餘的連續換行
         
         # 移除非ASCII字符（但保留中文）
         text = re.sub(r'[^\u4e00-\u9fff\u3400-\u4dbf\w\s\.,!?;:()「」『』，。！？；：（）]', '', text)
@@ -260,71 +395,7 @@ class PostProcessor:
         }
         return num_map.get(chinese_num, chinese_num)
     
-    def _generate_punctuation(self, text: str) -> str:
-        """
-        智能生成中文標點符號
-        基於語義和常用表達模式添加標點
-        """
-        processed_text = text
-        
-        # 1. 在疑問詞後添加問號
-        question_patterns = [
-            (r'(什麼|怎麼|為什麼|哪裡|哪個|誰|是不是|對不對|好不好|可以嗎|是嗎|呢)(\s|$)', r'\1？\2'),
-            (r'(嗎)(\s)', r'\1？\2'),
-        ]
-        
-        for pattern, replacement in question_patterns:
-            processed_text = re.sub(pattern, replacement, processed_text)
-        
-        # 2. 在結論性詞彙後添加句號
-        conclusion_patterns = [
-            (r'(所以|因此|總之|總而言之|綜上所述|由此可見)([^。！？]*?)(\s+(?:[那麼|然後|接下來|好|那|這])|$)', r'\1\2。\3'),
-            (r'(這就是|這個就是|這樣就是)([^。！？]*?)(\s+(?:[那麼|然後|接下來|好|那|這])|$)', r'\1\2。\3'),
-        ]
-        
-        for pattern, replacement in conclusion_patterns:
-            processed_text = re.sub(pattern, replacement, processed_text)
-        
-        # 3. 在語氣詞後添加逗號
-        comma_patterns = [
-            (r'(那麼|然後|接下來|另外|還有|同時|同樣的|相對來說)(\s)', r'\1，\2'),
-            (r'(比如說|例如|像是|譬如)(\s)', r'\1，\2'),
-            (r'(但是|可是|不過|然而|只是)(\s)', r'\1，\2'),
-        ]
-        
-        for pattern, replacement in comma_patterns:
-            processed_text = re.sub(pattern, replacement, processed_text)
-        
-        # 4. 在較長句子中間添加逗號（基於常見的中文句法結構）
-        # 在關係詞前添加逗號
-        processed_text = re.sub(r'([^，。！？])(\s+)(如果|當|而且|並且|以及|或者|還是)', r'\1，\3', processed_text)
-        
-        # 5. 在列舉中添加逗號
-        processed_text = re.sub(r'([^，。！？\s])(\s+)(第一|第二|第三|首先|其次|再來|最後)', r'\1，\2\3', processed_text)
-        
-        # 6. 在較長的句子結尾添加句號（如果沒有標點符號）
-        # 找到長句子（超過20字且沒有標點）並在適當位置添加句號
-        sentences = re.split(r'([。！？])', processed_text)
-        for i in range(0, len(sentences), 2):  # 處理非標點部分
-            if i < len(sentences) and len(sentences[i]) > 30:
-                # 在語義完整的地方添加句號
-                sentences[i] = re.sub(r'([^。！？，]{20,}?)(那|這|好|因為|所以)(\s)', r'\1。\2\3', sentences[i])
-        
-        processed_text = ''.join(sentences)
-        
-        return processed_text
     
-    def _enhance_punctuation(self, text: str) -> str:
-        # 在適當的地方加入標點符號
-        enhanced_text = text
-        
-        # 句子結尾處理
-        enhanced_text = re.sub(r'([。！？])(\w)', r'\1\n\2', enhanced_text)
-        
-        # 段落分隔
-        enhanced_text = re.sub(r'([。！？])\s*([那麼|所以|因此|然後|接下來])', r'\1\n\n\2', enhanced_text)
-        
-        return enhanced_text
     
     def _pdf_assisted_correction(self, text: str, pdf_content: str) -> str:
         # 從 PDF 中提取關鍵術語進行校正
