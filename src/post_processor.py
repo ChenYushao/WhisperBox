@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 from typing import Dict, List, Tuple, Optional
 import logging
+from datetime import datetime
 from .config import config
 
 logger = logging.getLogger(__name__)
@@ -15,6 +16,10 @@ class PostProcessor:
         
         self.common_mistakes = self._load_common_mistakes()
         self.terminology_map = self._load_terminology_map()
+        
+        # 初始化術語統計追蹤
+        self.key_usage_stats = self._initialize_key_stats()
+        self.pattern_usage_stats = {}
     
     
     def _load_common_mistakes(self) -> Dict[str, List[str]]:
@@ -68,6 +73,26 @@ class PostProcessor:
                 terminology_map[wrong_term] = correct_term
         
         return terminology_map
+    
+    def _initialize_key_stats(self) -> Dict[str, Dict]:
+        """
+        初始化所有術語 keys 的統計結構
+        """
+        key_stats = {}
+        
+        # 為每個正確術語 (key) 初始化統計
+        for correct_term, wrong_variants in self.common_mistakes.items():
+            key_stats[correct_term] = {
+                'total_usage': 0,  # 這個 key 總共被使用多少次
+                'variant_usage': {}  # 每個錯誤變體的使用次數
+            }
+            
+            # 為每個錯誤變體初始化計數器
+            for wrong_variant in wrong_variants:
+                key_stats[correct_term]['variant_usage'][wrong_variant] = 0
+        
+        logger.info(f"初始化了 {len(key_stats)} 個術語 key 的統計結構")
+        return key_stats
     
     
     def _extract_plain_text(self, text: str) -> str:
@@ -258,6 +283,18 @@ class PostProcessor:
             with open(output_file, 'w', encoding='utf-8') as f:
                 f.write(processed_text)
             
+            # 生成並保存術語使用統計
+            if self.course_config.get('terminology_correction', True):
+                stats_report = self._generate_key_usage_stats()
+                self._save_key_usage_stats(stats_report, base_name)
+                
+                # 記錄統計摘要到日誌
+                summary = stats_report['summary']
+                logger.info(f"術語統計 - 總計: {summary['total_keys']}, "
+                           f"已使用: {summary['used_keys']} ({summary['usage_rate']}), "
+                           f"未使用: {summary['unused_keys']}, "
+                           f"替換次數: {summary['total_replacements']}")
+            
             logger.info(f"後處理完成: {output_file}")
             return output_file
             
@@ -290,11 +327,20 @@ class PostProcessor:
         for wrong_term, correct_term in sorted_terms:
             if wrong_term in corrected_text:
                 old_text = corrected_text
+                # 計算這個錯誤變體出現的次數
+                occurrence_count = corrected_text.count(wrong_term)
+                
                 # 直接字符串替換，不使用詞邊界（中文不適用）
                 corrected_text = corrected_text.replace(wrong_term, correct_term)
                 if corrected_text != old_text:
-                    replacement_count += 1
-                    logger.debug(f"術語校正: {wrong_term} → {correct_term}")
+                    replacement_count += occurrence_count
+                    
+                    # 更新統計資料
+                    if correct_term in self.key_usage_stats:
+                        self.key_usage_stats[correct_term]['total_usage'] += occurrence_count
+                        self.key_usage_stats[correct_term]['variant_usage'][wrong_term] += occurrence_count
+                    
+                    logger.debug(f"術語校正: {wrong_term} → {correct_term} ({occurrence_count} 次)")
         
         # 處理一些常見的模式錯誤
         corrected_text = self._pattern_corrections(corrected_text)
@@ -351,4 +397,92 @@ class PostProcessor:
         formatted_text = re.sub(r'^\s+', '', formatted_text, flags=re.MULTILINE)
         
         return formatted_text.strip()
+    
+    def _generate_key_usage_stats(self) -> Dict:
+        """
+        生成術語 key 使用統計報告
+        """
+        # 分離已使用和未使用的 keys
+        used_keys = {}
+        unused_keys = []
+        key_details = {}
+        
+        for correct_term, stats in self.key_usage_stats.items():
+            if stats['total_usage'] > 0:
+                used_keys[correct_term] = stats['total_usage']
+                key_details[correct_term] = stats['variant_usage']
+            else:
+                unused_keys.append(correct_term)
+        
+        # 計算統計摘要
+        total_keys = len(self.key_usage_stats)
+        used_count = len(used_keys)
+        unused_count = len(unused_keys)
+        usage_rate = (used_count / total_keys * 100) if total_keys > 0 else 0
+        
+        # 計算總替換次數
+        total_replacements = sum(used_keys.values())
+        
+        stats_report = {
+            'timestamp': datetime.now().isoformat(),
+            'used_keys': dict(sorted(used_keys.items(), key=lambda x: x[1], reverse=True)),
+            'unused_keys': sorted(unused_keys),
+            'key_details': key_details,
+            'summary': {
+                'total_keys': total_keys,
+                'used_keys': used_count,
+                'unused_keys': unused_count,
+                'usage_rate': f"{usage_rate:.1f}%",
+                'total_replacements': total_replacements
+            }
+        }
+        
+        return stats_report
+    
+    def _save_key_usage_stats(self, stats_report: Dict, base_name: str) -> None:
+        """
+        保存術語使用統計到檔案
+        """
+        # 確保統計目錄存在
+        stats_dir = f"{self.course_dir}/output/statistics"
+        Path(stats_dir).mkdir(parents=True, exist_ok=True)
+        
+        # 保存詳細統計 JSON
+        json_file = f"{stats_dir}/{base_name}_key_usage_stats.json"
+        with open(json_file, 'w', encoding='utf-8') as f:
+            json.dump(stats_report, f, ensure_ascii=False, indent=2)
+        
+        # 生成可讀的摘要報告
+        summary_file = f"{stats_dir}/{base_name}_key_usage_summary.txt"
+        with open(summary_file, 'w', encoding='utf-8') as f:
+            f.write("術語校正 Key 使用統計報告\n")
+            f.write("=" * 30 + "\n")
+            f.write(f"處理時間: {stats_report['timestamp']}\n")
+            f.write(f"檔案: {base_name}\n\n")
+            
+            # 摘要統計
+            summary = stats_report['summary']
+            f.write("摘要統計:\n")
+            f.write(f"- 總術語數: {summary['total_keys']}\n")
+            f.write(f"- 已使用術語: {summary['used_keys']} ({summary['usage_rate']})\n")
+            f.write(f"- 未使用術語: {summary['unused_keys']} ({100-float(summary['usage_rate'][:-1]):.1f}%)\n")
+            f.write(f"- 總替換次數: {summary['total_replacements']}\n\n")
+            
+            # 最常使用的術語
+            if stats_report['used_keys']:
+                f.write("最常被校正的術語 (Top 10):\n")
+                for i, (key, count) in enumerate(list(stats_report['used_keys'].items())[:10], 1):
+                    f.write(f"{i:2d}. {key}: {count} 次替換\n")
+                f.write("\n")
+            
+            # 未使用的術語列表
+            if stats_report['unused_keys']:
+                f.write("從未被使用的術語 Keys:\n")
+                for unused_key in stats_report['unused_keys']:
+                    # 顯示該 key 對應的錯誤變體
+                    variants = list(self.common_mistakes.get(unused_key, []))
+                    variants_str = ", ".join(variants) if variants else "無變體"
+                    f.write(f"- {unused_key} (錯誤變體: {variants_str})\n")
+        
+        logger.info(f"術語統計報告已保存: {json_file} 和 {summary_file}")
     
