@@ -257,8 +257,6 @@ class BatchProcessor:
         logger.info(f"掃描到 {len(tasks)} 個音檔待處理")
         return tasks
     
-    def get_processing_status(self) -> Dict[str, Dict]:
-        return self.status_tracker.get_all_status()
     
     def resume_failed_tasks(self) -> List[ProcessingTask]:
         all_status = self.status_tracker.get_all_status()

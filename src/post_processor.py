@@ -174,12 +174,6 @@ class PostProcessor:
                 return True
         return False
     
-    def _process_long_segment(self, text: str) -> str:
-        """處理長段落，簡化連接詞處理"""
-        # 只處理最常見的連接詞
-        text = re.sub(r'([^，。！？])(但是|所以)', r'\1，\2', text)
-        
-        return text
     
     def _combine_segments(self, segments: List[str]) -> str:
         """合併處理後的段落，適當添加換行"""

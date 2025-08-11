@@ -160,26 +160,6 @@ class AudioSplitter:
             except OSError as e:
                 logger.warning(f"清理暫存檔失敗 {chunk_file}: {e}")
     
-    def preprocess_audio(self, input_file: str, output_file: str) -> bool:
-        try:
-            # 音檔前處理：標準化音量、去除靜音
-            cmd = [
-                'ffmpeg',
-                '-i', input_file,
-                '-af', 'volume=1.0,silenceremove=start_periods=1:start_silence=0.5:start_threshold=-50dB',
-                '-ar', str(self.sample_rate),
-                '-ac', '1',
-                '-f', self.format,
-                '-y',
-                output_file
-            ]
-            
-            subprocess.run(cmd, capture_output=True, text=True, check=True)
-            return True
-            
-        except subprocess.CalledProcessError as e:
-            logger.error(f"音檔前處理失敗: {e}")
-            return False
     
     def get_chunk_info(self, chunk_files: List[str]) -> List[Tuple[str, float, float]]:
         chunk_info = []

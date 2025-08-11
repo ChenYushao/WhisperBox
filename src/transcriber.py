@@ -139,12 +139,18 @@ class WhisperTranscriber:
             raise
     
     def _get_initial_prompt(self) -> str:
-        prompts = {
-            'zh': '以下是一段中文普通話錄音，內容關於紫微斗數命理學。請準確轉錄，保持專業術語的正確性。',
-            'en': 'The following is a recording about Ziwei Doushu astrology. Please transcribe accurately.'
-        }
+        # 從設定檔讀取 initial_prompt
+        initial_prompt = self.whisper_config.get('initial_prompt', '')
         
-        return prompts.get(self.language, '')
+        # 如果設定檔沒有設定，則使用預設值
+        if not initial_prompt:
+            prompts = {
+                'zh': '以下是一段中文錄音，內容關於紫微斗數命理學。請準確轉錄，保持專業術語的正確性。',
+                'en': 'The following is a recording about Ziwei Doushu astrology. Please transcribe accurately.'
+            }
+            return prompts.get(self.language, '')
+        
+        return initial_prompt
     
     def _adjust_timestamps(self, result: Dict, start_offset: float) -> Dict:
         if start_offset == 0.0:
@@ -162,38 +168,6 @@ class WhisperTranscriber:
         
         return result
     
-    def transcribe_chunks(self, chunk_info: List[Tuple[str, float, float]]) -> List[Dict]:
-        transcriptions = []
-        
-        for chunk_file, start_time, end_time in chunk_info:
-            try:
-                result = self.transcribe_audio(chunk_file, start_time)
-                
-                # 添加區塊元資訊
-                result['chunk_info'] = {
-                    'file': chunk_file,
-                    'start_time': start_time,
-                    'end_time': end_time
-                }
-                
-                transcriptions.append(result)
-                
-            except Exception as e:
-                logger.error(f"區塊轉錄失敗 {chunk_file}: {e}")
-                # 建立空結果以保持順序
-                transcriptions.append({
-                    'text': '',
-                    'segments': [],
-                    'language': self.language,
-                    'chunk_info': {
-                        'file': chunk_file,
-                        'start_time': start_time,
-                        'end_time': end_time,
-                        'error': str(e)
-                    }
-                })
-        
-        return transcriptions
     
     def combine_transcriptions(self, transcriptions: List[Dict]) -> Dict:
         combined_text = []
@@ -293,11 +267,3 @@ class WhisperTranscriber:
         
         return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
     
-    def get_model_info(self) -> Dict:
-        return {
-            'model_name': self.model_name,
-            'device': self.device,
-            'language': self.language,
-            'task': self.task,
-            'fp16': self.fp16
-        }

@@ -161,17 +161,7 @@ class StatusTracker:
     def get_all_status(self) -> Dict[str, Dict[str, Any]]:
         return self._load_status()
     
-    def get_tasks_by_status(self, status: str) -> Dict[str, Dict[str, Any]]:
-        all_status = self._load_status()
-        return {
-            task_id: task_data 
-            for task_id, task_data in all_status.items() 
-            if task_data.get('status') == status
-        }
     
-    def get_task_history(self, task_id: str) -> list:
-        history = self._load_history()
-        return [entry for entry in history if entry.get('task_id') == task_id]
     
     def cleanup_completed_tasks(self, days_old: int = 7) -> int:
         status_data = self._load_status()
