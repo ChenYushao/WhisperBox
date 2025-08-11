@@ -101,17 +101,8 @@ async def process_course(args):
             
             for task_id, raw_file in successful_tasks:
                 try:
-                    # 檢查是否有對應的 PDF 檔案
-                    pdf_content = None
-                    task_info = status_tracker.get_task_status(task_id)
-                    if task_info and task_info.get('pdf_file'):
-                        pdf_file = task_info['pdf_file']
-                        if os.path.exists(pdf_file):
-                            # 這裡應該實作 PDF 讀取功能
-                            print(f"發現 PDF 檔案: {pdf_file}")
-                    
                     # 執行後處理
-                    processed_file = post_processor.process_transcription(raw_file, pdf_content)
+                    processed_file = post_processor.process_transcription(raw_file)
                     print(f"✓ 後處理完成: {processed_file}")
                     
                         

@@ -15,7 +15,6 @@ logger = logging.getLogger(__name__)
 @dataclass
 class ProcessingTask:
     audio_file: str
-    pdf_file: Optional[str]
     course_name: str
     task_id: str
     priority: int = 0
@@ -41,7 +40,6 @@ class BatchProcessor:
         for task in tasks:
             self.status_tracker.init_task(task.task_id, {
                 'audio_file': task.audio_file,
-                'pdf_file': task.pdf_file,
                 'course_name': task.course_name,
                 'status': 'pending'
             })
@@ -239,17 +237,10 @@ class BatchProcessor:
         
         # 建立處理任務
         for audio_file in audio_files:
-            # 尋找對應的 PDF 檔案
-            pdf_file = None
-            pdf_path = audio_file.with_suffix('.pdf')
-            if pdf_path.exists():
-                pdf_file = str(pdf_path)
-            
             task_id = f"{self.course_name}_{audio_file.stem}"
             
             tasks.append(ProcessingTask(
                 audio_file=str(audio_file),
-                pdf_file=pdf_file,
                 course_name=self.course_name,
                 task_id=task_id
             ))
@@ -267,7 +258,6 @@ class BatchProcessor:
                 # 重建任務物件
                 task = ProcessingTask(
                     audio_file=status_data.get('audio_file', ''),
-                    pdf_file=status_data.get('pdf_file'),
                     course_name=status_data.get('course_name', self.course_name),
                     task_id=task_id
                 )

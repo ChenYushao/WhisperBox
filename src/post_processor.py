@@ -212,7 +212,7 @@ class PostProcessor:
         
         return '\n'.join(result_lines)
     
-    def process_transcription(self, input_file: str, pdf_content: Optional[str] = None) -> str:
+    def process_transcription(self, input_file: str) -> str:
         try:
             logger.info(f"開始後處理: {input_file}")
             
@@ -245,9 +245,6 @@ class PostProcessor:
             if self.course_config.get('terminology_correction', True):
                 processed_text = self._correct_terminology(processed_text)
             
-            # 4. PDF 內容輔助校正
-            if pdf_content:
-                processed_text = self._pdf_assisted_correction(processed_text, pdf_content)
             
             # 5. 最終格式化
             processed_text = self._format_text(processed_text)
@@ -342,60 +339,6 @@ class PostProcessor:
     
     
     
-    def _pdf_assisted_correction(self, text: str, pdf_content: str) -> str:
-        # 從 PDF 中提取關鍵術語進行校正
-        pdf_terms = self._extract_terms_from_pdf(pdf_content)
-        
-        # 使用 PDF 中的術語進行額外校正
-        corrected_text = text
-        for term in pdf_terms:
-            if len(term) > 1:  # 忽略單字
-                # 找到相似的錯誤表達並替換
-                variations = self._find_similar_expressions(text, term)
-                for variation in variations:
-                    corrected_text = corrected_text.replace(variation, term)
-        
-        return corrected_text
-    
-    def _extract_terms_from_pdf(self, pdf_content: str) -> List[str]:
-        terms = []
-        
-        # 提取所有中文詞彙（2-4字）
-        chinese_terms = re.findall(r'[\u4e00-\u9fff]{2,4}', pdf_content)
-        
-        # 過濾出可能的專業術語
-        for term in chinese_terms:
-            if self._is_likely_terminology(term):
-                terms.append(term)
-        
-        return list(set(terms))  # 去重
-    
-    def _is_likely_terminology(self, term: str) -> bool:
-        # 簡化版：檢查是否為已知的正確術語或包含術語字符
-        if term in self.common_mistakes:
-            return True
-        
-        # 檢查是否包含常見術語字符
-        terminology_chars = {'星', '宮', '化', '祿', '權', '科', '忌', '天', '太', '武', '廉'}
-        return any(char in terminology_chars for char in term)
-    
-    def _find_similar_expressions(self, text: str, target_term: str) -> List[str]:
-        # 簡化版相似性檢測
-        similar_expressions = []
-        
-        # 使用正則表達式找到相似的表達
-        words = re.findall(r'[\u4e00-\u9fff]+', text)
-        
-        for word in words:
-            if len(word) == len(target_term) and word != target_term:
-                # 計算字符相似度
-                similarity = sum(1 for i, char in enumerate(word) 
-                               if i < len(target_term) and char == target_term[i])
-                
-                if similarity >= len(target_term) * 0.7:  # 70% 相似度
-                    similar_expressions.append(word)
-        
-        return similar_expressions
     
     def _format_text(self, text: str) -> str:
         # 最終格式化
