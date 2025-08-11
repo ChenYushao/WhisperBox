@@ -5,6 +5,7 @@ whisper:
   task: "transcribe"
   fp16: true
   device: "cpu"  # auto, cpu, cuda, mps
+  initial_prompt: "以下是一段中文錄音，內容關於紫微斗數命理學。請準確轉錄，保持專業術語的正確性。範例：「在命宮中，紫微星坐守時，代表此人具有領導能力。天機星化祿，表示智慧與財運兼得。當太陽星在官祿宮時，事業發展會相當順利。」"
 
 audio:
   chunk_duration: 1800  # 30分鐘 (秒)
