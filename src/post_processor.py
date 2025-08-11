@@ -13,42 +13,9 @@ class PostProcessor:
         self.course_config = config.get_course_config(course_name)
         self.course_dir = f"courses/{course_name}"
         
-        self.keywords = self._load_keywords()
         self.common_mistakes = self._load_common_mistakes()
         self.terminology_map = self._load_terminology_map()
     
-    def _load_keywords(self) -> Dict[str, List[str]]:
-        keywords_file = self.course_config.get('keywords_file')
-        if not keywords_file:
-            logger.error("未配置 keywords_file 路徑")
-            return self._get_default_keywords()
-        
-        if not Path(keywords_file).exists():
-            logger.error(f"關鍵字檔案不存在: {keywords_file}")
-            return self._get_default_keywords()
-        
-        try:
-            with open(keywords_file, 'r', encoding='utf-8') as f:
-                content = f.read()
-                # 如果是 JSON 格式
-                if keywords_file.endswith('.json'):
-                    return json.loads(content)
-                # 如果是純文字格式，按行讀取
-                else:
-                    lines = [line.strip() for line in content.split('\n') if line.strip()]
-                    return {'general': lines}
-        
-        except Exception as e:
-            logger.error(f"載入關鍵字檔案失敗: {e}")
-            return self._get_default_keywords()
-    
-    def _get_default_keywords(self) -> Dict[str, List[str]]:
-        """
-        當外部關鍵字檔案不存在時返回空字典，強制使用外部配置
-        """
-        logger.warning(f"外部關鍵字配置不可用，返回空字典")
-        logger.info("請確保關鍵字檔案存在並包含完整配置")
-        return {}
     
     def _load_common_mistakes(self) -> Dict[str, List[str]]:
         """
@@ -95,29 +62,13 @@ class PostProcessor:
     def _load_terminology_map(self) -> Dict[str, str]:
         terminology_map = {}
         
-        # 建立術語對應表（常見錯誤轉正確術語）
-        for category, terms in self.keywords.items():
-            for term in terms:
-                # 處理可能的同音字錯誤
-                variations = self._generate_variations(term)
-                for variation in variations:
-                    terminology_map[variation] = term
+        # 直接從 common_mistakes 建立術語對應表
+        for correct_term, wrong_variants in self.common_mistakes.items():
+            for wrong_term in wrong_variants:
+                terminology_map[wrong_term] = correct_term
         
         return terminology_map
     
-    def _generate_variations(self, term: str) -> List[str]:
-        """
-        生成術語的常見錯誤變體
-        現在使用外部配置的 common_mistakes 而不是硬編碼
-        """
-        variations = []
-        
-        # 使用外部配置的同音字錯誤映射
-        if term in self.common_mistakes:
-            variations.extend(self.common_mistakes[term])
-            logger.debug(f"為術語 '{term}' 生成 {len(variations)} 個變體: {variations}")
-        
-        return variations
     
     def _extract_plain_text(self, text: str) -> str:
         """
@@ -426,10 +377,9 @@ class PostProcessor:
         return list(set(terms))  # 去重
     
     def _is_likely_terminology(self, term: str) -> bool:
-        # 判斷是否可能是專業術語
-        for category, known_terms in self.keywords.items():
-            if term in known_terms:
-                return True
+        # 簡化版：檢查是否為已知的正確術語或包含術語字符
+        if term in self.common_mistakes:
+            return True
         
         # 檢查是否包含常見術語字符
         terminology_chars = {'星', '宮', '化', '祿', '權', '科', '忌', '天', '太', '武', '廉'}
