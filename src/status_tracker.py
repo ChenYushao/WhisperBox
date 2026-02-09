@@ -1,6 +1,7 @@
 import json
 import os
 import datetime
+import threading
 from pathlib import Path
 from typing import Dict, Any, Optional
 import logging
@@ -12,10 +13,11 @@ class StatusTracker:
     def __init__(self):
         self.status_dir = config.get('paths.status_dir', 'status')
         Path(self.status_dir).mkdir(parents=True, exist_ok=True)
-        
+
         self.status_file = os.path.join(self.status_dir, 'processing_status.json')
         self.history_file = os.path.join(self.status_dir, 'processing_history.json')
-        
+
+        self._lock = threading.Lock()
         self._ensure_status_file()
     
     def _ensure_status_file(self) -> None:
@@ -60,53 +62,55 @@ class StatusTracker:
             logger.error(f"儲存歷史檔案失敗: {e}")
     
     def init_task(self, task_id: str, task_info: Dict[str, Any]) -> None:
-        status_data = self._load_status()
-        
-        status_data[task_id] = {
-            'task_id': task_id,
-            'status': 'initialized',
-            'created_at': datetime.datetime.now().isoformat(),
-            'updated_at': datetime.datetime.now().isoformat(),
-            'progress': 0.0,
-            'stage': 'init',
-            'details': {},
-            **task_info
-        }
-        
-        self._save_status(status_data)
-        
-        # 記錄到歷史
-        self._add_to_history(task_id, 'initialized', task_info)
-        
+        with self._lock:
+            status_data = self._load_status()
+
+            status_data[task_id] = {
+                'task_id': task_id,
+                'status': 'initialized',
+                'created_at': datetime.datetime.now().isoformat(),
+                'updated_at': datetime.datetime.now().isoformat(),
+                'progress': 0.0,
+                'stage': 'init',
+                'details': {},
+                **task_info
+            }
+
+            self._save_status(status_data)
+
+            # 記錄到歷史
+            self._add_to_history(task_id, 'initialized', task_info)
+
         logger.debug(f"任務初始化: {task_id}")
     
     def update_task_status(self, task_id: str, status: str, details: Dict[str, Any] = None) -> None:
-        status_data = self._load_status()
-        
-        if task_id not in status_data:
-            logger.warning(f"任務不存在: {task_id}")
-            return
-        
-        # 更新狀態
-        status_data[task_id]['status'] = status
-        status_data[task_id]['updated_at'] = datetime.datetime.now().isoformat()
-        
-        if details:
-            status_data[task_id]['details'].update(details)
-            
-            # 更新進度和階段
-            if 'stage' in details:
-                status_data[task_id]['stage'] = details['stage']
-            
-            # 計算進度百分比
-            progress = self._calculate_progress(status, details)
-            status_data[task_id]['progress'] = progress
-        
-        self._save_status(status_data)
-        
-        # 記錄到歷史
-        self._add_to_history(task_id, status, details)
-        
+        with self._lock:
+            status_data = self._load_status()
+
+            if task_id not in status_data:
+                logger.warning(f"任務不存在: {task_id}")
+                return
+
+            # 更新狀態
+            status_data[task_id]['status'] = status
+            status_data[task_id]['updated_at'] = datetime.datetime.now().isoformat()
+
+            if details:
+                status_data[task_id]['details'].update(details)
+
+                # 更新進度和階段
+                if 'stage' in details:
+                    status_data[task_id]['stage'] = details['stage']
+
+                # 計算進度百分比
+                progress = self._calculate_progress(status, details)
+                status_data[task_id]['progress'] = progress
+
+            self._save_status(status_data)
+
+            # 記錄到歷史
+            self._add_to_history(task_id, status, details)
+
         logger.debug(f"任務狀態更新: {task_id} -> {status}")
     
     def _calculate_progress(self, status: str, details: Dict[str, Any]) -> float:
@@ -164,25 +168,32 @@ class StatusTracker:
     
     
     def cleanup_completed_tasks(self, days_old: int = 7) -> int:
-        status_data = self._load_status()
-        cutoff_date = datetime.datetime.now() - datetime.timedelta(days=days_old)
-        
-        tasks_to_remove = []
-        
-        for task_id, task_data in status_data.items():
-            if task_data.get('status') in ['completed', 'failed']:
-                updated_at = datetime.datetime.fromisoformat(task_data.get('updated_at', ''))
-                if updated_at < cutoff_date:
-                    tasks_to_remove.append(task_id)
-        
-        # 移除舊任務
-        for task_id in tasks_to_remove:
-            del status_data[task_id]
-        
-        if tasks_to_remove:
-            self._save_status(status_data)
-            logger.info(f"清理了 {len(tasks_to_remove)} 個舊任務記錄")
-        
+        with self._lock:
+            status_data = self._load_status()
+            cutoff_date = datetime.datetime.now() - datetime.timedelta(days=days_old)
+
+            tasks_to_remove = []
+
+            for task_id, task_data in status_data.items():
+                if task_data.get('status') in ['completed', 'failed']:
+                    updated_at_str = task_data.get('updated_at', '')
+                    if not updated_at_str:
+                        continue
+                    try:
+                        updated_at = datetime.datetime.fromisoformat(updated_at_str)
+                    except ValueError:
+                        continue
+                    if updated_at < cutoff_date:
+                        tasks_to_remove.append(task_id)
+
+            # 移除舊任務
+            for task_id in tasks_to_remove:
+                del status_data[task_id]
+
+            if tasks_to_remove:
+                self._save_status(status_data)
+                logger.info(f"清理了 {len(tasks_to_remove)} 個舊任務記錄")
+
         return len(tasks_to_remove)
     
     def get_processing_summary(self) -> Dict[str, Any]:

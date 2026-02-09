@@ -23,20 +23,26 @@ class AudioSplitter:
         self.silence_min_duration = self.silence_config.get('min_duration', 1.5)
         self.silence_search_window = self.silence_config.get('search_window', 120)
     
-    def split_audio(self, input_file: str, output_dir: str, course_name: str) -> List[str]:
+    def split_audio(self, input_file: str, output_dir: str, course_name: str) -> List[Tuple[str, float, float]]:
+        """
+        切分音檔並回傳每個區塊的檔案路徑與在原始音檔中的起止時間。
+
+        Returns:
+            List of (chunk_file_path, start_time_in_original, end_time_in_original)
+        """
         input_path = Path(input_file)
         output_path = Path(output_dir)
         output_path.mkdir(parents=True, exist_ok=True)
-        
+
         # 取得音檔資訊
         duration = self._get_audio_duration(input_file)
         logger.info(f"音檔總長度: {duration:.2f} 秒")
-        
+
         # 計算需要切分的區塊數
         chunks = []
         start_time = 0
         chunk_index = 0
-        
+
         # 預先偵測靜音點 (如果啟用)
         silence_points = []
         if self.silence_enabled:
@@ -46,7 +52,7 @@ class AudioSplitter:
 
         while start_time < duration:
             target_end_time = start_time + self.chunk_duration
-            
+
             # 智能選擇切分點
             if self.silence_enabled and target_end_time < duration:
                 optimal_end_time = self._find_optimal_split_point(
@@ -56,44 +62,44 @@ class AudioSplitter:
                 logger.info(f"智能切分：目標 {target_end_time:.1f}s → 最佳 {end_time:.1f}s")
             else:
                 end_time = min(target_end_time, duration)
-            
+
             # 產生輸出檔案名稱
             base_name = input_path.stem
             output_file = output_path / f"{base_name}_chunk_{chunk_index:03d}.{self.format}"
-            
+
             # 切分音檔
             success = self._extract_chunk(
-                input_file, 
-                str(output_file), 
-                start_time, 
+                input_file,
+                str(output_file),
+                start_time,
                 end_time - start_time
             )
-            
+
             if success:
-                chunks.append(str(output_file))
+                chunks.append((str(output_file), start_time, end_time))
                 logger.info(f"已建立區塊 {chunk_index}: {start_time:.1f}s - {end_time:.1f}s")
             else:
                 logger.error(f"切分失敗: 區塊 {chunk_index}")
                 break
-            
+
             # 如果已經到達音檔結尾，停止切分
             if end_time >= duration:
                 break
-            
+
             # 下一個區塊的開始時間（含重疊）
             next_start_time = end_time - self.overlap_duration
-            
+
             # 防止重複切分：如果下一個區塊的開始時間沒有前進，停止切分
             if next_start_time <= start_time:
                 break
-                
+
             # 如果剩餘時間太短（小於重疊時間），停止切分
             if duration - next_start_time < self.overlap_duration:
                 break
-                
+
             start_time = next_start_time
             chunk_index += 1
-        
+
         logger.info(f"音檔切分完成，共 {len(chunks)} 個區塊")
         return chunks
     
@@ -148,36 +154,14 @@ class AudioSplitter:
             logger.error(f"FFmpeg stderr: {e.stderr}")
             return False
     
-    def cleanup_chunks(self, chunk_files: List[str]) -> None:
-        if not config.get('processing.temp_cleanup', False):
-            return
-        
-        for chunk_file in chunk_files:
+    def cleanup_chunks(self, chunks: List[Tuple[str, float, float]]) -> None:
+        for chunk_file, _, _ in chunks:
             try:
                 if os.path.exists(chunk_file):
                     os.remove(chunk_file)
                     logger.debug(f"已清理暫存檔: {chunk_file}")
             except OSError as e:
                 logger.warning(f"清理暫存檔失敗 {chunk_file}: {e}")
-    
-    
-    def get_chunk_info(self, chunk_files: List[str]) -> List[Tuple[str, float, float]]:
-        chunk_info = []
-        current_time = 0.0
-        
-        for i, chunk_file in enumerate(chunk_files):
-            try:
-                duration = self._get_audio_duration(chunk_file)
-                start_time = current_time
-                end_time = start_time + duration
-                
-                chunk_info.append((chunk_file, start_time, end_time))
-                current_time = end_time - self.overlap_duration
-                
-            except Exception as e:
-                logger.error(f"無法取得區塊資訊 {chunk_file}: {e}")
-        
-        return chunk_info
     
     def _detect_silence(self, audio_file: str) -> List[float]:
         """

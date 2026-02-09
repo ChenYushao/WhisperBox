@@ -2,28 +2,28 @@ import whisper
 import torch
 import logging
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 import json
 from .config import config
 
 logger = logging.getLogger(__name__)
 
 class WhisperTranscriber:
-    def __init__(self):
+    def __init__(self, course_name: str = None):
+        self.course_name = course_name
         self.whisper_config = config.get_whisper_config()
         self.model_name = self.whisper_config.get('model', 'large-v3')
         self.language = self.whisper_config.get('language', 'zh')
         self.task = self.whisper_config.get('task', 'transcribe')
         self.device = self._get_device()
-        
+
         # 根據設備自動決定 FP16 設定
         self.fp16 = self._determine_fp16()
-        
+
         # 設定 CPU 線程數
         self._setup_cpu_threads()
-        
+
         self.model = None
-        self._load_model()
     
     def _get_device(self) -> str:
         device_config = self.whisper_config.get('device', 'auto')
@@ -91,30 +91,32 @@ class WhisperTranscriber:
             heat_level = "高" if actual_threads >= 6 else "中" if actual_threads >= 4 else "低"
             logger.info(f"發熱程度預估: {heat_level} (使用 {actual_threads} 線程)")
     
-    def _load_model(self) -> None:
+    def _ensure_model_loaded(self) -> None:
+        if self.model is not None:
+            return
         try:
             logger.info(f"正在載入 Whisper 模型: {self.model_name} (裝置: {self.device})")
-            
-            # 設定模型下載路径
+
             models_dir = config.get('paths.models_dir', 'models')
             Path(models_dir).mkdir(parents=True, exist_ok=True)
-            
+
             self.model = whisper.load_model(
                 self.model_name,
                 device=self.device,
                 download_root=models_dir
             )
-            
+
             logger.info("Whisper 模型載入完成")
-            
+
         except Exception as e:
             logger.error(f"載入 Whisper 模型失敗: {e}")
             raise
-    
+
     def transcribe_audio(self, audio_file: str, start_time: float = 0.0) -> Dict:
+        self._ensure_model_loaded()
         try:
             logger.info(f"開始轉錄: {audio_file}")
-            
+
             # Whisper 轉錄選項
             options = {
                 'language': self.language,
@@ -139,18 +141,83 @@ class WhisperTranscriber:
             raise
     
     def _get_initial_prompt(self) -> str:
-        # 從設定檔讀取 initial_prompt
-        initial_prompt = self.whisper_config.get('initial_prompt', '')
-        
-        # 如果設定檔沒有設定，則使用預設值
-        if not initial_prompt:
-            prompts = {
-                'zh': '以下是一段中文錄音，內容關於紫微斗數命理學。請準確轉錄，保持專業術語的正確性。',
-                'en': 'The following is a recording about Ziwei Doushu astrology. Please transcribe accurately.'
-            }
-            return prompts.get(self.language, '')
-        
-        return initial_prompt
+        # 嘗試從 keywords.json 自動生成 prompt
+        if self.course_name:
+            generated = self._generate_prompt_from_keywords()
+            if generated:
+                logger.info(f"自動生成 initial_prompt（{len(generated)} 字）")
+                return generated
+
+        # fallback：使用預設值
+        prompts = {
+            'zh': '以下是一段中文錄音，內容關於紫微斗數命理學。請準確轉錄，保持專業術語的正確性。',
+            'en': 'The following is a recording about Ziwei Doushu astrology. Please transcribe accurately.'
+        }
+        return prompts.get(self.language, '')
+
+    def _generate_prompt_from_keywords(self) -> Optional[str]:
+        course_config = config.get_course_config(self.course_name)
+        keywords_file = course_config.get('keywords_file')
+        if not keywords_file or not Path(keywords_file).exists():
+            return None
+
+        try:
+            with open(keywords_file, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+        except Exception as e:
+            logger.warning(f"讀取 keywords.json 失敗: {e}")
+            return None
+
+        common_mistakes = data.get('common_mistakes', {})
+        if not common_mistakes:
+            return None
+
+        terms = list(common_mistakes.keys())
+
+        # 按類別排序：星曜 > 宮位 > 格局 > 其他
+        star_terms = []
+        palace_terms = []
+        pattern_terms = []
+        other_terms = []
+
+        for t in terms:
+            if '宮' in t:
+                palace_terms.append(t)
+            elif '星' in t or t in ('紫微', '天機', '太陽', '武曲', '天同', '廉貞',
+                                     '天府', '太陰', '貪狼', '巨門', '天相', '天梁',
+                                     '七殺', '破軍', '擎羊', '陀羅', '文昌', '文曲',
+                                     '左輔', '右弼', '天魁', '天鉞', '祿存', '天馬',
+                                     '火星', '鈴星', '地劫', '地空'):
+                star_terms.append(t)
+            elif len(t) >= 4:
+                pattern_terms.append(t)
+            else:
+                other_terms.append(t)
+
+        # 合併，優先順序：星曜 > 宮位 > 格局 > 其他
+        ordered_terms = star_terms + palace_terms + pattern_terms + other_terms
+
+        base = '以下是一段中文錄音，內容關於紫微斗數命理學。'
+        connector = '常見術語包括：'
+        max_chars = 200
+        budget = max_chars - len(base) - len(connector)
+
+        # 用頓號連接術語，截斷到預算內
+        selected = []
+        current_len = 0
+        for t in ordered_terms:
+            # 頓號佔 1 字元（第一個術語前不需要）
+            added = len(t) + (1 if selected else 0)
+            if current_len + added > budget:
+                break
+            selected.append(t)
+            current_len += added
+
+        if not selected:
+            return None
+
+        prompt = base + connector + '、'.join(selected)
+        return prompt
     
     def _adjust_timestamps(self, result: Dict, start_offset: float) -> Dict:
         if start_offset == 0.0:
@@ -246,24 +313,24 @@ class WhisperTranscriber:
                 f.write(f"{start_time} --> {end_time}\n")
                 f.write(f"{text}\n\n")
     
-    def _format_timestamp(self, seconds: float, vtt: bool = False) -> str:
-        hours = int(seconds // 3600)
-        minutes = int((seconds % 3600) // 60)
-        seconds = seconds % 60
-        
+    def _format_timestamp(self, total_seconds: float, vtt: bool = False) -> str:
+        hours = int(total_seconds // 3600)
+        minutes = int((total_seconds % 3600) // 60)
+        secs = total_seconds % 60
+
         if vtt:
-            return f"{hours:02d}:{minutes:02d}:{seconds:06.3f}"
+            return f"{hours:02d}:{minutes:02d}:{secs:06.3f}"
         else:
-            return f"{hours:02d}:{minutes:02d}:{seconds:06.3f}".replace('.', ',')
-    
-    def _format_timestamp_simple(self, seconds: float) -> str:
+            return f"{hours:02d}:{minutes:02d}:{secs:06.3f}".replace('.', ',')
+
+    def _format_timestamp_simple(self, total_seconds: float) -> str:
         """
         簡化的時間戳格式，用於 TXT 檔案
         格式: HH:MM:SS
         """
-        hours = int(seconds // 3600)
-        minutes = int((seconds % 3600) // 60)
-        seconds = int(seconds % 60)
-        
-        return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+        hours = int(total_seconds // 3600)
+        minutes = int((total_seconds % 3600) // 60)
+        secs = int(total_seconds % 60)
+
+        return f"{hours:02d}:{minutes:02d}:{secs:02d}"
     

@@ -6,6 +6,7 @@ dependencies = [
     "openai-whisper>=20231117",
     "torch>=2.0.0",
     "PyYAML>=6.0",
+    "pypinyin>=0.50.0",
 ]
 
 [project.scripts]

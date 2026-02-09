@@ -61,7 +61,6 @@ async def process_course(args):
     
     # 初始化處理器
     processor = BatchProcessor(course_name)
-    post_processor = PostProcessor(course_name)
     status_tracker = StatusTracker()
     
     try:
@@ -89,23 +88,21 @@ async def process_course(args):
         # 顯示轉錄結果
         successful_tasks = []
         for task_id, result in results.items():
-            if not result.startswith("錯誤:"):
+            if result.startswith("錯誤:"):
+                print(f"✗ {task_id}: {result}")
+            else:
                 successful_tasks.append((task_id, result))
                 print(f"✓ {task_id}: {result}")
-            else:
-                print(f"✗ {task_id}: {result}")
-        
+
         # 後處理
         if args.post_process and successful_tasks:
+            post_processor = PostProcessor(course_name)
             print("\n開始後處理...")
-            
-            for task_id, raw_file in successful_tasks:
+
+            for task_id, json_file in successful_tasks:
                 try:
-                    # 執行後處理
-                    processed_file = post_processor.process_transcription(raw_file)
+                    processed_file = post_processor.process_transcription(json_file)
                     print(f"✓ 後處理完成: {processed_file}")
-                    
-                        
                 except Exception as e:
                     print(f"✗ 後處理失敗 {task_id}: {e}")
         

@@ -1,6 +1,5 @@
 import os
 import asyncio
-import concurrent.futures
 from pathlib import Path
 from typing import List, Dict, Optional
 import logging
@@ -27,7 +26,7 @@ class BatchProcessor:
         self.resume_on_failure = self.processing_config.get('resume_on_failure', True)
         
         self.audio_splitter = AudioSplitter()
-        self.transcriber = WhisperTranscriber()
+        self.transcriber = WhisperTranscriber(course_name=course_name)
         self.status_tracker = StatusTracker()
         
         self.course_config = config.get_course_config(course_name)
@@ -70,7 +69,8 @@ class BatchProcessor:
     
     async def _process_single_task(self, semaphore: asyncio.Semaphore, task: ProcessingTask) -> str:
         async with semaphore:
-            return await asyncio.get_event_loop().run_in_executor(
+            loop = asyncio.get_running_loop()
+            return await loop.run_in_executor(
                 None,
                 self._process_task_sync,
                 task
@@ -100,51 +100,49 @@ class BatchProcessor:
             temp_dir = f"{self.course_dir}/temp/{Path(task.audio_file).stem}"
             Path(temp_dir).mkdir(parents=True, exist_ok=True)
             
+            # split_audio 回傳 List[Tuple[file_path, start_time, end_time]]
             chunks = self.audio_splitter.split_audio(
                 task.audio_file,
                 temp_dir,
                 task.course_name
             )
-            
+
             if not chunks:
                 raise Exception("音檔切分失敗")
-            
-            # 步驟2: 取得區塊資訊
-            chunk_info = self.audio_splitter.get_chunk_info(chunks)
-            
-            # 步驟3: 轉錄處理
+
+            # 步驟2: 轉錄處理
             self.status_tracker.update_task_status(task.task_id, 'processing', {
                 'stage': 'transcribing',
                 'total_chunks': len(chunks),
                 'completed_chunks': 0
             })
-            
+
             # 建立 chunks 輸出目錄
             base_name = Path(task.audio_file).stem
             chunks_output_dir = f"{self.course_dir}/output/raw/chunks"
             Path(chunks_output_dir).mkdir(parents=True, exist_ok=True)
-            
+
             transcriptions = []
-            for i, (chunk_file, start_time, end_time) in enumerate(chunk_info):
+            for i, (chunk_file, start_time, end_time) in enumerate(chunks):
                 try:
                     result = self.transcriber.transcribe_audio(chunk_file, start_time)
                     transcriptions.append(result)
-                    
+
                     # 立即保存 chunk 結果
                     chunk_output_file = f"{chunks_output_dir}/{base_name}_chunk_{i:03d}.txt"
                     chunk_json_file = f"{chunks_output_dir}/{base_name}_chunk_{i:03d}.json"
-                    
+
                     self.transcriber.save_transcription(result, chunk_output_file, 'txt')
                     self.transcriber.save_transcription(result, chunk_json_file, 'json')
-                    
+
                     logger.info(f"Chunk {i+1}/{len(chunks)} 完成並保存: {chunk_output_file}")
-                    
+
                     self.status_tracker.update_task_status(task.task_id, 'processing', {
                         'stage': 'transcribing',
                         'total_chunks': len(chunks),
                         'completed_chunks': i + 1
                     })
-                    
+
                 except Exception as e:
                     logger.error(f"區塊轉錄失敗 {chunk_file}: {e}")
                     transcriptions.append({
@@ -153,14 +151,14 @@ class BatchProcessor:
                         'error': str(e)
                     })
             
-            # 步驟4: 合併轉錄結果
+            # 步驟3: 合併轉錄結果
             self.status_tracker.update_task_status(task.task_id, 'processing', {
                 'stage': 'combining'
             })
             
             combined_result = self.transcriber.combine_transcriptions(transcriptions)
             
-            # 步驟5: 儲存原始轉錄
+            # 步驟4: 儲存原始轉錄
             raw_output_dir = f"{self.course_dir}/output/raw"
             Path(raw_output_dir).mkdir(parents=True, exist_ok=True)
             
@@ -179,7 +177,7 @@ class BatchProcessor:
                 'json'
             )
             
-            # 步驟6: 清理暫存檔案
+            # 步驟5: 清理暫存檔案
             if config.get('processing.temp_cleanup', False):
                 self.audio_splitter.cleanup_chunks(chunks)
                 try:
@@ -194,9 +192,9 @@ class BatchProcessor:
                 'total_chunks': len(chunks),
                 'transcription_length': len(combined_result.get('text', ''))
             })
-            
+
             logger.info(f"任務完成: {task.task_id}")
-            return raw_output_file
+            return json_output_file
             
         except Exception as e:
             # 更新狀態為失敗
@@ -208,18 +206,17 @@ class BatchProcessor:
     
     def _check_existing_result(self, task: ProcessingTask) -> Optional[str]:
         base_name = Path(task.audio_file).stem
-        raw_output_file = f"{self.course_dir}/output/raw/{base_name}.txt"
-        
-        if os.path.exists(raw_output_file):
-            # 檢查檔案是否完整
+        json_output_file = f"{self.course_dir}/output/raw/{base_name}.json"
+
+        if os.path.exists(json_output_file):
             try:
-                with open(raw_output_file, 'r', encoding='utf-8') as f:
+                with open(json_output_file, 'r', encoding='utf-8') as f:
                     content = f.read().strip()
-                    if content:  # 檔案有內容
-                        return raw_output_file
+                    if content:
+                        return json_output_file
             except Exception:
                 pass
-        
+
         return None
     
     def scan_input_directory(self, input_dir: str) -> List[ProcessingTask]:
