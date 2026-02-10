@@ -18,29 +18,54 @@ class StatusTracker:
         self.history_file = os.path.join(self.status_dir, 'processing_history.json')
 
         self._lock = threading.Lock()
+        self._status_cache = None
+        self._history_buffer = []
         self._ensure_status_file()
     
     def _ensure_status_file(self) -> None:
         if not os.path.exists(self.status_file):
             self._save_status({})
-        
+            self._flush_status()
+
         if not os.path.exists(self.history_file):
             self._save_history([])
     
     def _load_status(self) -> Dict[str, Any]:
+        if self._status_cache is not None:
+            return self._status_cache
         try:
             with open(self.status_file, 'r', encoding='utf-8') as f:
-                return json.load(f)
+                self._status_cache = json.load(f)
+                return self._status_cache
         except (FileNotFoundError, json.JSONDecodeError) as e:
             logger.warning(f"載入狀態檔案失敗: {e}")
-            return {}
-    
+            self._status_cache = {}
+            return self._status_cache
+
     def _save_status(self, status_data: Dict[str, Any]) -> None:
+        self._status_cache = status_data
+
+    def _flush_status(self) -> None:
+        if self._status_cache is None:
+            return
         try:
             with open(self.status_file, 'w', encoding='utf-8') as f:
-                json.dump(status_data, f, ensure_ascii=False, indent=2)
+                json.dump(self._status_cache, f, ensure_ascii=False, indent=2)
         except Exception as e:
             logger.error(f"儲存狀態檔案失敗: {e}")
+
+    def _flush_history(self) -> None:
+        if not self._history_buffer:
+            return
+        history = self._load_history()
+        history.extend(self._history_buffer)
+        self._history_buffer = []
+        self._save_history(history)
+
+    def flush(self) -> None:
+        with self._lock:
+            self._flush_status()
+            self._flush_history()
     
     def _load_history(self) -> list:
         try:
@@ -77,9 +102,15 @@ class StatusTracker:
             }
 
             self._save_status(status_data)
+            self._flush_status()
 
-            # 記錄到歷史
-            self._add_to_history(task_id, 'initialized', task_info)
+            # 記錄到歷史（緩衝）
+            self._history_buffer.append({
+                'task_id': task_id,
+                'status': 'initialized',
+                'timestamp': datetime.datetime.now().isoformat(),
+                'details': task_info or {}
+            })
 
         logger.debug(f"任務初始化: {task_id}")
     
@@ -108,8 +139,18 @@ class StatusTracker:
 
             self._save_status(status_data)
 
-            # 記錄到歷史
-            self._add_to_history(task_id, status, details)
+            # 歷史緩衝
+            self._history_buffer.append({
+                'task_id': task_id,
+                'status': status,
+                'timestamp': datetime.datetime.now().isoformat(),
+                'details': details or {}
+            })
+
+            # 只在階段轉換或任務結束時寫入磁碟
+            if status in ('completed', 'failed') or (details and 'stage' in details):
+                self._flush_status()
+                self._flush_history()
 
         logger.debug(f"任務狀態更新: {task_id} -> {status}")
     
@@ -144,29 +185,14 @@ class StatusTracker:
             return min(base_progress, 99.0)  # 最高99%，完成時才100%
         
         return 0.0
-    
-    def _add_to_history(self, task_id: str, status: str, details: Dict[str, Any] = None) -> None:
-        history = self._load_history()
-        
-        history_entry = {
-            'task_id': task_id,
-            'status': status,
-            'timestamp': datetime.datetime.now().isoformat(),
-            'details': details or {}
-        }
-        
-        history.append(history_entry)
-        self._save_history(history)
-    
+
     def get_task_status(self, task_id: str) -> Optional[Dict[str, Any]]:
         status_data = self._load_status()
         return status_data.get(task_id)
     
     def get_all_status(self) -> Dict[str, Dict[str, Any]]:
         return self._load_status()
-    
-    
-    
+
     def cleanup_completed_tasks(self, days_old: int = 7) -> int:
         with self._lock:
             status_data = self._load_status()
@@ -192,6 +218,7 @@ class StatusTracker:
 
             if tasks_to_remove:
                 self._save_status(status_data)
+                self._flush_status()
                 logger.info(f"清理了 {len(tasks_to_remove)} 個舊任務記錄")
 
         return len(tasks_to_remove)

@@ -1,7 +1,7 @@
 import os
 import subprocess
 from pathlib import Path
-from typing import List, Tuple, Optional
+from typing import List, Tuple
 import logging
 import re
 from .config import config
@@ -23,7 +23,7 @@ class AudioSplitter:
         self.silence_min_duration = self.silence_config.get('min_duration', 1.5)
         self.silence_search_window = self.silence_config.get('search_window', 120)
     
-    def split_audio(self, input_file: str, output_dir: str, course_name: str) -> List[Tuple[str, float, float]]:
+    def split_audio(self, input_file: str, output_dir: str) -> List[Tuple[str, float, float]]:
         """
         切分音檔並回傳每個區塊的檔案路徑與在原始音檔中的起止時間。
 
@@ -50,6 +50,8 @@ class AudioSplitter:
             silence_points = self._detect_silence(input_file)
             logger.info(f"偵測到 {len(silence_points)} 個靜音點")
 
+        base_name = input_path.stem
+
         while start_time < duration:
             target_end_time = start_time + self.chunk_duration
 
@@ -64,7 +66,6 @@ class AudioSplitter:
                 end_time = min(target_end_time, duration)
 
             # 產生輸出檔案名稱
-            base_name = input_path.stem
             output_file = output_path / f"{base_name}_chunk_{chunk_index:03d}.{self.format}"
 
             # 切分音檔
@@ -124,8 +125,8 @@ class AudioSplitter:
         try:
             cmd = [
                 'ffmpeg',
-                '-i', input_file,
                 '-ss', str(start_time),
+                '-i', input_file,
                 '-t', str(duration),
                 '-ar', str(self.sample_rate),
                 '-ac', '1',  # 單聲道

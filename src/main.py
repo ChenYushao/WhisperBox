@@ -61,7 +61,6 @@ async def process_course(args):
     
     # 初始化處理器
     processor = BatchProcessor(course_name)
-    status_tracker = StatusTracker()
     
     try:
         # 掃描輸入目錄
@@ -88,11 +87,11 @@ async def process_course(args):
         # 顯示轉錄結果
         successful_tasks = []
         for task_id, result in results.items():
-            if result.startswith("錯誤:"):
-                print(f"✗ {task_id}: {result}")
+            if not result['success']:
+                print(f"✗ {task_id}: {result['error']}")
             else:
-                successful_tasks.append((task_id, result))
-                print(f"✓ {task_id}: {result}")
+                successful_tasks.append((task_id, result['output']))
+                print(f"✓ {task_id}: {result['output']}")
 
         # 後處理
         if args.post_process and successful_tasks:
@@ -107,7 +106,7 @@ async def process_course(args):
                     print(f"✗ 後處理失敗 {task_id}: {e}")
         
         # 顯示處理摘要
-        summary = status_tracker.get_processing_summary()
+        summary = processor.status_tracker.get_processing_summary()
         print(f"\n處理摘要:")
         print(f"總任務數: {summary['total_tasks']}")
         print(f"成功: {summary['status_breakdown'].get('completed', 0)}")

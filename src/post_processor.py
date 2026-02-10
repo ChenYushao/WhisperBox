@@ -21,8 +21,7 @@ class PostProcessor:
         
         # 初始化術語統計追蹤
         self.key_usage_stats = self._initialize_key_stats()
-    
-    
+
     def _build_safe_s2t_map(self) -> Dict[str, str]:
         """
         建立安全的簡轉繁映射：只包含簡體專用字（繁體中不存在的字形）。
@@ -189,8 +188,7 @@ class PostProcessor:
         
         logger.info(f"初始化了 {len(key_stats)} 個術語 key 的統計結構")
         return key_stats
-    
-    
+
     def _extract_plain_text(self, text: str) -> str:
         """
         從時間戳格式的文字中提取純文字
@@ -202,8 +200,8 @@ class PostProcessor:
         if re.search(timestamp_pattern, text):
             # 提取所有時間戳後的文字內容
             segments = re.findall(timestamp_pattern + r'([^\[\n]+)', text)
-            # 合併所有文字段落，用空格分隔
-            plain_text = ' '.join(segment.strip() for segment in segments if segment.strip())
+            # 合併所有文字段落
+            plain_text = ''.join(segment.strip() for segment in segments if segment.strip())
             logger.info("檢測到時間戳格式，已提取純文字")
             return plain_text
         else:
@@ -253,12 +251,7 @@ class PostProcessor:
                         text += '。'
                     else:
                         text += '，'
-            elif text_length <= 35:
-                # 中等段落：獨立的句子或短語，添加句號
-                if not self._ends_with_punctuation(text):
-                    text += '。'
             else:
-                # 長段落：添加句號
                 if not self._ends_with_punctuation(text):
                     text += '。'
             
@@ -294,8 +287,7 @@ class PostProcessor:
             if re.search(pattern, text):
                 return True
         return False
-    
-    
+
     def _combine_segments(self, segments: List[str]) -> str:
         """合併處理後的段落，適當添加換行"""
         if not segments:
@@ -470,9 +462,6 @@ class PostProcessor:
             (r'化成([祿權科忌])', r'化\1'),
             (r'轉化為([祿權科忌])', r'化\1'),
 
-            # 數字統一
-            (r'第([一二三四五六七八九十]+)宮', lambda m: f'第{self._chinese_to_arabic(m.group(1))}宮'),
-
             # 常見口語化轉正式（限定已知星曜/宮位名稱）
             (rf'這個({star_names})星', r'\1星'),
             (rf'那個({gong_names})宮', r'\1宮'),
@@ -484,25 +473,6 @@ class PostProcessor:
 
         return corrected_text
 
-    def _chinese_to_arabic(self, chinese_num: str) -> str:
-        num_map = {
-            '十二': '12', '十一': '11', '十': '10',
-            '一': '1', '二': '2', '三': '3', '四': '4', '五': '5',
-            '六': '6', '七': '7', '八': '8', '九': '9',
-        }
-        # 先嘗試完整匹配
-        if chinese_num in num_map:
-            return num_map[chinese_num]
-        # 處理十幾的情況（如十三、十四）
-        if chinese_num.startswith('十') and len(chinese_num) == 2:
-            ones = num_map.get(chinese_num[1], '')
-            if ones:
-                return f'1{ones}'
-        return chinese_num
-    
-    
-    
-    
     def _format_text(self, text: str) -> str:
         # 最終格式化
         formatted_text = text

@@ -32,7 +32,7 @@ class BatchProcessor:
         self.course_config = config.get_course_config(course_name)
         self.course_dir = f"courses/{course_name}"
     
-    async def process_batch(self, tasks: List[ProcessingTask]) -> Dict[str, str]:
+    async def process_batch(self, tasks: List[ProcessingTask]) -> Dict[str, Dict]:
         logger.info(f"開始批次處理 {len(tasks)} 個檔案")
         
         # 初始化狀態追蹤
@@ -60,9 +60,9 @@ class BatchProcessor:
         for task, result in zip(tasks, results):
             if isinstance(result, Exception):
                 logger.error(f"任務失敗 {task.task_id}: {result}")
-                final_results[task.task_id] = f"錯誤: {str(result)}"
+                final_results[task.task_id] = {'success': False, 'error': str(result)}
             else:
-                final_results[task.task_id] = result
+                final_results[task.task_id] = {'success': True, 'output': result}
         
         logger.info(f"批次處理完成，成功: {sum(1 for r in results if not isinstance(r, Exception))} 個")
         return final_results
@@ -90,6 +90,11 @@ class BatchProcessor:
                 existing_result = self._check_existing_result(task)
                 if existing_result:
                     logger.info(f"發現已完成的結果: {task.task_id}")
+                    self.status_tracker.update_task_status(task.task_id, 'completed', {
+                        'output_file': existing_result,
+                        'stage': 'completed',
+                        'skipped': True
+                    })
                     return existing_result
             
             # 步驟1: 音檔切分
@@ -103,8 +108,7 @@ class BatchProcessor:
             # split_audio 回傳 List[Tuple[file_path, start_time, end_time]]
             chunks = self.audio_splitter.split_audio(
                 task.audio_file,
-                temp_dir,
-                task.course_name
+                temp_dir
             )
 
             if not chunks:
@@ -244,8 +248,7 @@ class BatchProcessor:
         
         logger.info(f"掃描到 {len(tasks)} 個音檔待處理")
         return tasks
-    
-    
+
     def resume_failed_tasks(self) -> List[ProcessingTask]:
         all_status = self.status_tracker.get_all_status()
         failed_tasks = []

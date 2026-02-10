@@ -11,7 +11,6 @@ audio:
   overlap_duration: 30   # 重疊時間 (秒)
   sample_rate: 16000
   format: "wav"
-  quality: "high"
   
   # 靜音檢測設定 (智能切分)
   silence_detection:
@@ -24,7 +23,6 @@ processing:
   max_concurrent: 1      # 同時處理的檔案數 (保守使用資源)
   temp_cleanup: false    # 是否自動清理暫存檔
   resume_on_failure: true
-  output_format: "txt"   # txt, srt, vtt
   cpu_threads: 1         # CPU 線程數: "auto" 使用系統核心數的一半, 或設定具體數字 (如 2, 4)
 
 courses:

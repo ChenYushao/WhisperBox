@@ -24,6 +24,7 @@ class WhisperTranscriber:
         self._setup_cpu_threads()
 
         self.model = None
+        self._initial_prompt = self._get_initial_prompt()
     
     def _get_device(self) -> str:
         device_config = self.whisper_config.get('device', 'auto')
@@ -124,7 +125,7 @@ class WhisperTranscriber:
                 'fp16': self.fp16,
                 'verbose': False,
                 'word_timestamps': True,
-                'initial_prompt': self._get_initial_prompt()
+                'initial_prompt': self._initial_prompt
             }
             
             # 執行轉錄
@@ -148,12 +149,7 @@ class WhisperTranscriber:
                 logger.info(f"自動生成 initial_prompt（{len(generated)} 字）")
                 return generated
 
-        # fallback：使用預設值
-        prompts = {
-            'zh': '以下是一段中文錄音，內容關於紫微斗數命理學。請準確轉錄，保持專業術語的正確性。',
-            'en': 'The following is a recording about Ziwei Doushu astrology. Please transcribe accurately.'
-        }
-        return prompts.get(self.language, '')
+        return ''
 
     def _generate_prompt_from_keywords(self) -> Optional[str]:
         course_config = config.get_course_config(self.course_name)
@@ -197,7 +193,7 @@ class WhisperTranscriber:
         # 合併，優先順序：星曜 > 宮位 > 格局 > 其他
         ordered_terms = star_terms + palace_terms + pattern_terms + other_terms
 
-        base = '以下是一段中文錄音，內容關於紫微斗數命理學。'
+        base = '以下是一段中文錄音。'
         connector = '常見術語包括：'
         max_chars = 200
         budget = max_chars - len(base) - len(connector)
@@ -234,21 +230,25 @@ class WhisperTranscriber:
                 word['end'] += start_offset
         
         return result
-    
-    
+
     def combine_transcriptions(self, transcriptions: List[Dict]) -> Dict:
-        combined_text = []
         combined_segments = []
-        
+        last_end_time = 0.0
+
         for transcription in transcriptions:
-            if transcription.get('text'):
-                combined_text.append(transcription['text'])
-            
-            if transcription.get('segments'):
-                combined_segments.extend(transcription['segments'])
-        
+            for segment in transcription.get('segments', []):
+                # 跳過與前一個 chunk 重疊的段落（overlap 去重）
+                if segment.get('start', 0) < last_end_time:
+                    continue
+                combined_segments.append(segment)
+                end = segment.get('end', 0)
+                if end > last_end_time:
+                    last_end_time = end
+
+        combined_text = ''.join(seg.get('text', '').strip() for seg in combined_segments)
+
         return {
-            'text': ' '.join(combined_text),
+            'text': combined_text,
             'segments': combined_segments,
             'language': self.language,
             'chunk_count': len(transcriptions)

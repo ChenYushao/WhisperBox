@@ -77,8 +77,7 @@ class Config:
                 Path(path_value).mkdir(parents=True, exist_ok=True)
         
         # 確保日誌目錄存在
-        log_file = self.get('logging.file', 'logs/whisperbox.log')
-        log_dir = os.path.dirname(log_file)
+        log_dir = self.get('paths.log_dir', 'logs')
         if log_dir:
             Path(log_dir).mkdir(parents=True, exist_ok=True)
 
