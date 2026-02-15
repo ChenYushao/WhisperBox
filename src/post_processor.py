@@ -5,6 +5,7 @@ from typing import Dict, List, Optional, Set
 import logging
 from datetime import datetime
 from pypinyin import pinyin, Style
+import opencc
 from .config import config
 
 logger = logging.getLogger(__name__)
@@ -15,149 +16,59 @@ class PostProcessor:
         self.course_config = config.get_course_config(course_name)
         self.course_dir = f"courses/{course_name}"
         
-        self.s2t_safe_map = self._build_safe_s2t_map()
-        self.common_mistakes = self._load_common_mistakes()
+        self._t2s_converter = opencc.OpenCC('t2s')
+        self._s2tw_converter = opencc.OpenCC('s2tw')
+        self._keywords_data = self._load_keywords_data()
+        self.common_mistakes = self._keywords_data.get('common_mistakes', {})
+        self.regex_corrections = self._load_regex_corrections()
         self.terminology_map = self._load_terminology_map()
         
         # 初始化術語統計追蹤
         self.key_usage_stats = self._initialize_key_stats()
 
-    def _build_safe_s2t_map(self) -> Dict[str, str]:
-        """
-        建立安全的簡轉繁映射：只包含簡體專用字（繁體中不存在的字形）。
-        排除繁簡共用字如「只/隻」「干/幹」「發/髮」等，避免誤轉。
-        """
-        # 簡體專用字 → 繁體對應（這些字形在繁體中不使用）
-        safe_map = {
-            '禄': '祿', '与': '與', '为': '為', '义': '義',
-            '书': '書', '买': '賣', '亲': '親', '从': '從',
-            '众': '眾', '会': '會', '传': '傳', '伟': '偉',
-            '体': '體', '佣': '傭', '来': '來', '侠': '俠',
-            '俭': '儉', '个': '個', '们': '們', '伦': '倫',
-            '亿': '億', '仅': '僅', '价': '價', '仓': '倉',
-            '创': '創', '则': '則', '动': '動', '务': '務',
-            '劳': '勞', '势': '勢', '华': '華', '协': '協',
-            '单': '單', '历': '歷', '压': '壓', '厅': '廳',
-            '县': '縣', '叶': '葉', '号': '號', '听': '聽',
-            '吨': '噸', '响': '響', '问': '問', '国': '國',
-            '图': '圖', '团': '團', '园': '園', '围': '圍',
-            '圣': '聖', '场': '場', '坏': '壞', '块': '塊',
-            '声': '聲', '处': '處', '备': '備', '头': '頭',
-            '夺': '奪', '奖': '獎', '妇': '婦', '妈': '媽',
-            '学': '學', '宝': '寶', '实': '實', '宫': '宮',
-            '对': '對', '寿': '壽', '将': '將', '导': '導',
-            '层': '層', '岁': '歲', '岛': '島', '师': '師',
-            '带': '帶', '帮': '幫', '广': '廣', '庆': '慶',
-            '应': '應', '开': '開', '异': '異', '张': '張',
-            '归': '歸', '当': '當', '录': '錄', '径': '徑',
-            '总': '總', '惊': '驚', '战': '戰', '护': '護',
-            '报': '報', '担': '擔', '择': '擇', '据': '據',
-            '损': '損', '换': '換', '挡': '擋', '挣': '掙',
-            '挤': '擠', '挥': '揮', '捞': '撈', '掷': '擲',
-            '摆': '擺', '摇': '搖', '数': '數',
-            '时': '時', '显': '顯', '晒': '曬', '暂': '暫',
-            '条': '條', '东': '東', '极': '極', '构': '構',
-            '标': '標', '样': '樣', '桥': '橋', '机': '機',
-            '权': '權', '杂': '雜', '检': '檢', '楼': '樓',
-            '欢': '歡', '殡': '殯', '气': '氣', '汇': '匯',
-            '汉': '漢', '没': '沒', '沟': '溝', '泪': '淚',
-            '泽': '澤', '浅': '淺', '测': '測', '济': '濟',
-            '浑': '渾', '满': '滿', '渐': '漸', '温': '溫',
-            '湾': '灣', '灵': '靈', '灿': '燦', '点': '點',
-            '热': '熱', '爱': '愛', '牵': '牽', '犹': '猶',
-            '独': '獨', '猎': '獵', '现': '現', '环': '環',
-            '电': '電', '画': '畫', '畅': '暢', '疗': '療',
-            '盖': '蓋', '监': '監', '盘': '盤', '码': '碼',
-            '确': '確', '础': '礎', '礼': '禮', '离': '離',
-            '种': '種', '积': '積', '称': '稱', '稳': '穩',
-            '穷': '窮', '竞': '競', '节': '節', '范': '範',
-            '经': '經', '结': '結', '给': '給', '绝': '絕',
-            '统': '統', '继': '繼', '绩': '績', '续': '續',
-            '维': '維', '综': '綜', '绿': '綠', '缘': '緣',
-            '网': '網', '罗': '羅', '职': '職', '联': '聯',
-            '脑': '腦', '脉': '脈', '脸': '臉',
-            '艰': '艱', '艺': '藝', '获': '獲',
-            '虑': '慮', '虽': '雖', '蚀': '蝕', '补': '補',
-            '观': '觀', '规': '規', '视': '視', '览': '覽',
-            '认': '認', '让': '讓', '议': '議', '记': '記',
-            '讲': '講', '许': '許', '论': '論', '设': '設',
-            '证': '證', '评': '評', '识': '識', '诗': '詩',
-            '试': '試', '话': '話', '该': '該', '详': '詳',
-            '语': '語', '误': '誤', '说': '說', '请': '請',
-            '读': '讀', '课': '課', '谁': '誰', '调': '調',
-            '谢': '謝', '质': '質', '贝': '貝', '财': '財',
-            '账': '賬', '费': '費', '资': '資', '赚': '賺',
-            '赛': '賽', '赶': '趕', '趋': '趨',
-            '轮': '輪', '转': '轉', '车': '車', '轨': '軌',
-            '轻': '輕', '载': '載', '辑': '輯', '边': '邊',
-            '达': '達', '过': '過', '运': '運', '还': '還',
-            '这': '這', '进': '進', '远': '遠', '连': '連',
-            '选': '選', '适': '適', '递': '遞',
-            '逻': '邏', '遗': '遺', '邮': '郵', '郑': '鄭',
-            '释': '釋', '钱': '錢', '铁': '鐵',
-            '链': '鏈', '锁': '鎖', '锋': '鋒', '错': '錯',
-            '键': '鍵', '镇': '鎮', '长': '長', '门': '門',
-            '闭': '閉', '间': '間', '闲': '閒',
-            '阅': '閱', '队': '隊', '阳': '陽', '阴': '陰',
-            '阶': '階', '际': '際', '险': '險', '随': '隨',
-            '难': '難', '雾': '霧', '韩': '韓',
-            '静': '靜', '页': '頁', '顶': '頂', '项': '項',
-            '须': '須', '顾': '顧', '颗': '顆', '风': '風',
-            '饭': '飯', '马': '馬', '验': '驗', '骗': '騙',
-            '鱼': '魚', '鸡': '雞', '鸣': '鳴', '麦': '麥',
-            '黄': '黃', '齐': '齊', '齿': '齒', '龙': '龍',
-            '龟': '龜',
-        }
-        return safe_map
+    def _s2t_convert(self, text: str) -> str:
+        """使用 OpenCC 將簡體轉為臺灣繁體（先統一轉簡體再轉繁體，避免簡繁混雜時詞組辭典失效）"""
+        simplified = self._t2s_converter.convert(text)
+        return self._s2tw_converter.convert(simplified)
 
-    def _safe_s2t_convert(self, text: str) -> str:
-        """逐字檢查，只替換簡體專用字，不動繁簡共用字"""
-        result = []
-        for char in text:
-            result.append(self.s2t_safe_map.get(char, char))
-        return ''.join(result)
-
-    def _load_common_mistakes(self) -> Dict[str, List[str]]:
-        """
-        從關鍵字檔案中載入常見同音字錯誤映射
-        如果檔案中沒有 common_mistakes 區段，返回備援字典
-        """
+    def _load_keywords_data(self) -> Dict:
+        """載入完整的 keywords.json 資料"""
         keywords_file = self.course_config.get('keywords_file')
         if not keywords_file:
-            logger.error("未配置 keywords_file 路徑")
-            return self._get_default_common_mistakes()
-        
+            logger.info("此課程未配置 keywords.json，跳過術語校正")
+            return {}
         if not Path(keywords_file).exists():
-            logger.error(f"關鍵字檔案不存在: {keywords_file}")
-            return self._get_default_common_mistakes()
-        
+            logger.warning(f"關鍵字檔案不存在: {keywords_file}")
+            return {}
         try:
             with open(keywords_file, 'r', encoding='utf-8') as f:
-                content = f.read()
                 if keywords_file.endswith('.json'):
-                    data = json.loads(content)
-                    common_mistakes = data.get('common_mistakes', {})
-                    if common_mistakes:
-                        logger.info(f"從外部檔案載入 {len(common_mistakes)} 個同音字映射")
-                        return common_mistakes
-                    else:
-                        logger.warning("關鍵字檔案中沒有找到 common_mistakes 區段，使用預設映射")
-                        return self._get_default_common_mistakes()
+                    data = json.load(f)
+                    cm = data.get('common_mistakes', {})
+                    rc = data.get('regex_corrections', {})
+                    logger.info(f"從外部檔案載入 {len(cm)} 個精確映射、{len(rc)} 個 regex 規則")
+                    return data
                 else:
-                    logger.warning("非 JSON 格式的關鍵字檔案不支援 common_mistakes，使用預設映射")
-                    return self._get_default_common_mistakes()
-        
+                    logger.warning("非 JSON 格式的關鍵字檔案，使用空映射")
+                    return {}
         except Exception as e:
-            logger.error(f"載入同音字映射失敗: {e}，使用預設映射")
-            return self._get_default_common_mistakes()
-    
-    def _get_default_common_mistakes(self) -> Dict[str, List[str]]:
+            logger.error(f"載入關鍵字檔案失敗: {e}")
+            return {}
+
+    def _load_regex_corrections(self) -> List[tuple]:
         """
-        當外部檔案不可用時返回空字典，強制使用外部配置
+        載入 regex_corrections，編譯為 (compiled_pattern, replacement) 列表。
+        按 replacement 字數降序排列（長詞優先）。
         """
-        logger.warning("外部同音字配置不可用，返回空映射")
-        logger.info("請確保關鍵字檔案包含完整的 common_mistakes 配置")
-        return {}
+        raw = self._keywords_data.get('regex_corrections', {})
+        compiled = []
+        for correct_term, pattern_str in raw.items():
+            try:
+                compiled.append((re.compile(pattern_str), correct_term))
+            except re.error as e:
+                logger.error(f"regex 編譯失敗 [{correct_term}]: {pattern_str} — {e}")
+        compiled.sort(key=lambda x: len(x[1]), reverse=True)
+        return compiled
     
     def _load_terminology_map(self) -> Dict[str, str]:
         terminology_map = {}
@@ -355,15 +266,19 @@ class PostProcessor:
             self.key_usage_stats = self._initialize_key_stats()
             processed_text = self._basic_cleanup(processed_text)
 
-            # 3. 簡體轉繁體（安全模式：只轉換簡體專用字，不動繁簡共用字）
-            processed_text = self._safe_s2t_convert(processed_text)
-            logger.info("已執行簡體轉繁體（安全模式）")
+            # 3. 簡體轉繁體（OpenCC s2tw）
+            processed_text = self._s2t_convert(processed_text)
+            logger.info("已執行簡體轉繁體（OpenCC s2tw）")
 
-            # 4. 術語校正
+            # 4. Regex 術語校正（組合型變體）
+            if self.regex_corrections:
+                processed_text = self._regex_correct_terminology(processed_text)
+
+            # 5. 精確術語校正
             if self.course_config.get('terminology_correction', True):
                 processed_text = self._correct_terminology(processed_text)
 
-            # 5. 最終格式化
+            # 6. 最終格式化
             processed_text = self._format_text(processed_text)
             
             # 儲存處理結果
@@ -449,6 +364,22 @@ class PostProcessor:
         
         return corrected_text
     
+    def _regex_correct_terminology(self, text: str) -> str:
+        """使用正則表達式進行術語校正（處理組合型變體）"""
+        corrected_text = text
+        total_count = 0
+
+        for pattern, correct_term in self.regex_corrections:
+            corrected_text, count = pattern.subn(correct_term, corrected_text)
+            if count > 0:
+                total_count += count
+                logger.debug(f"Regex 校正: {pattern.pattern} → {correct_term} ({count} 次)")
+
+        if total_count > 0:
+            logger.info(f"完成 regex 術語校正，共替換 {total_count} 處")
+
+        return corrected_text
+
     def _pattern_corrections(self, text: str) -> str:
         # 宮位名稱前綴白名單，避免匹配到無關文字
         gong_names = '命|財帛|官祿|事業|夫妻|子女|兄弟|父母|田宅|福德|疾厄|遷移|交友|奴僕|本|對'

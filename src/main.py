@@ -67,10 +67,14 @@ async def process_course(args):
         print(f"掃描課程目錄: {input_dir}")
         tasks = processor.scan_input_directory(input_dir)
         
+        if args.files:
+            file_stems = {Path(f).stem for f in args.files}
+            tasks = [t for t in tasks if Path(t.audio_file).stem in file_stems]
+
         if not tasks:
             print("沒有找到音檔")
             return 0
-        
+
         print(f"找到 {len(tasks)} 個音檔待處理")
         
         # 檢查是否需要恢復失敗的任務
@@ -94,7 +98,7 @@ async def process_course(args):
                 print(f"✓ {task_id}: {result['output']}")
 
         # 後處理
-        if args.post_process and successful_tasks:
+        if not args.no_post_process and successful_tasks:
             post_processor = PostProcessor(course_name)
             print("\n開始後處理...")
 
@@ -192,6 +196,40 @@ def export_report(args):
     
     print(f"狀態報告已輸出到: {report_file}")
 
+def post_process_course(args):
+    course_name = args.course
+    raw_dir = Path(f"courses/{course_name}/output/raw")
+
+    if not raw_dir.exists():
+        print(f"錯誤: 找不到轉錄輸出目錄 - {raw_dir}")
+        return 1
+
+    json_files = sorted(raw_dir.glob("*.json"))
+
+    if args.files:
+        file_stems = {Path(f).stem for f in args.files}
+        json_files = [f for f in json_files if f.stem in file_stems]
+
+    if not json_files:
+        print("沒有找到已轉錄的 JSON 檔案")
+        return 0
+
+    print(f"找到 {len(json_files)} 個檔案待後處理")
+
+    post_processor = PostProcessor(course_name)
+    success_count = 0
+
+    for json_file in json_files:
+        try:
+            processed_file = post_processor.process_transcription(str(json_file))
+            print(f"✓ {json_file.stem} → {processed_file}")
+            success_count += 1
+        except Exception as e:
+            print(f"✗ {json_file.stem}: {e}")
+
+    print(f"\n完成: {success_count}/{len(json_files)} 個檔案")
+    return 0 if success_count == len(json_files) else 1
+
 def list_courses(args):
     courses_dir = Path("courses")
     
@@ -221,8 +259,8 @@ def main():
   # 處理紫微斗數課程
   python -m src.main process ziwei-astrology
   
-  # 處理並進行後處理
-  python -m src.main process ziwei-astrology --post-process
+  # 跳過後處理
+  python -m src.main process ziwei-astrology --no-post-process
   
   # 恢復失敗的任務
   python -m src.main process ziwei-astrology --resume
@@ -239,9 +277,15 @@ def main():
     # process 指令
     process_parser = subparsers.add_parser('process', help='處理課程音檔')
     process_parser.add_argument('course', help='課程名稱')
-    process_parser.add_argument('--post-process', action='store_true', help='執行後處理')
+    process_parser.add_argument('--no-post-process', action='store_true', help='跳過後處理（術語校正等）')
     process_parser.add_argument('--resume', action='store_true', help='恢復失敗的任務')
+    process_parser.add_argument('--files', nargs='+', help='指定要處理的音檔名稱（不需完整路徑）')
     
+    # post-process 指令
+    pp_parser = subparsers.add_parser('post-process', help='只執行後處理（術語校正等）')
+    pp_parser.add_argument('course', help='課程名稱')
+    pp_parser.add_argument('--files', nargs='+', help='指定要處理的檔案名稱')
+
     # status 指令
     status_parser = subparsers.add_parser('status', help='查看處理狀態')
     status_parser.add_argument('--task-id', help='查看特定任務狀態')
@@ -274,6 +318,8 @@ def main():
     try:
         if args.command == 'process':
             return asyncio.run(process_course(args))
+        elif args.command == 'post-process':
+            return post_process_course(args)
         elif args.command == 'status':
             show_status(args)
             return 0

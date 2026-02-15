@@ -142,78 +142,38 @@ class WhisperTranscriber:
             raise
     
     def _get_initial_prompt(self) -> str:
-        # 嘗試從 keywords.json 自動生成 prompt
-        if self.course_name:
-            generated = self._generate_prompt_from_keywords()
-            if generated:
-                logger.info(f"自動生成 initial_prompt（{len(generated)} 字）")
-                return generated
+        if not self.course_name:
+            return ''
 
-        return ''
+        prompt_file = Path(f"courses/{self.course_name}/prompt-whisper.txt")
+        if not prompt_file.exists():
+            raise FileNotFoundError(
+                f"課程 {self.course_name} 未找到 prompt-whisper.txt，"
+                f"請在 courses/{self.course_name}/ 下建立此檔案"
+            )
 
-    def _generate_prompt_from_keywords(self) -> Optional[str]:
-        course_config = config.get_course_config(self.course_name)
-        keywords_file = course_config.get('keywords_file')
-        if not keywords_file or not Path(keywords_file).exists():
-            return None
+        prompt = prompt_file.read_text(encoding='utf-8').strip()
+        if not prompt:
+            raise ValueError(f"prompt-whisper.txt 是空的: {prompt_file}")
 
-        try:
-            with open(keywords_file, 'r', encoding='utf-8') as f:
-                data = json.load(f)
-        except Exception as e:
-            logger.warning(f"讀取 keywords.json 失敗: {e}")
-            return None
+        token_count = len(self._get_tokenizer().encode(prompt))
+        if token_count > 224:
+            logger.warning(
+                f"prompt-whisper.txt 超過 224 tokens（{token_count} tokens），"
+                f"Whisper 會截斷超出的部分"
+            )
 
-        common_mistakes = data.get('common_mistakes', {})
-        if not common_mistakes:
-            return None
-
-        terms = list(common_mistakes.keys())
-
-        # 按類別排序：星曜 > 宮位 > 格局 > 其他
-        star_terms = []
-        palace_terms = []
-        pattern_terms = []
-        other_terms = []
-
-        for t in terms:
-            if '宮' in t:
-                palace_terms.append(t)
-            elif '星' in t or t in ('紫微', '天機', '太陽', '武曲', '天同', '廉貞',
-                                     '天府', '太陰', '貪狼', '巨門', '天相', '天梁',
-                                     '七殺', '破軍', '擎羊', '陀羅', '文昌', '文曲',
-                                     '左輔', '右弼', '天魁', '天鉞', '祿存', '天馬',
-                                     '火星', '鈴星', '地劫', '地空'):
-                star_terms.append(t)
-            elif len(t) >= 4:
-                pattern_terms.append(t)
-            else:
-                other_terms.append(t)
-
-        # 合併，優先順序：星曜 > 宮位 > 格局 > 其他
-        ordered_terms = star_terms + palace_terms + pattern_terms + other_terms
-
-        base = '以下是一段中文錄音。'
-        connector = '常見術語包括：'
-        max_chars = 200
-        budget = max_chars - len(base) - len(connector)
-
-        # 用頓號連接術語，截斷到預算內
-        selected = []
-        current_len = 0
-        for t in ordered_terms:
-            # 頓號佔 1 字元（第一個術語前不需要）
-            added = len(t) + (1 if selected else 0)
-            if current_len + added > budget:
-                break
-            selected.append(t)
-            current_len += added
-
-        if not selected:
-            return None
-
-        prompt = base + connector + '、'.join(selected)
+        logger.info(f"initial_prompt: 從 prompt-whisper.txt 載入（{len(prompt)} 字 / {token_count} tokens）")
         return prompt
+
+    def _get_tokenizer(self):
+        """取得 Whisper tokenizer（一次性初始化）。"""
+        if not hasattr(self, '_tokenizer'):
+            import whisper
+            self._tokenizer = whisper.tokenizer.get_tokenizer(
+                multilingual=True, language='zh'
+            )
+        return self._tokenizer
     
     def _adjust_timestamps(self, result: Dict, start_offset: float) -> Dict:
         if start_offset == 0.0:

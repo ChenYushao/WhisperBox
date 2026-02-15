@@ -7,6 +7,7 @@ dependencies = [
     "torch>=2.0.0",
     "PyYAML>=6.0",
     "pypinyin>=0.50.0",
+    "opencc-python-reimplemented>=0.1.7",
 ]
 
 [project.scripts]

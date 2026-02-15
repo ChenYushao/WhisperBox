@@ -64,7 +64,26 @@ class Config:
         return self._config.get('processing', {})
     
     def get_course_config(self, course_name: str) -> Dict[str, Any]:
-        return self._config.get('courses', {}).get(course_name, {})
+        """取得課程設定，自動探測慣例檔案路徑。
+
+        慣例：courses/<name>/keywords.json、prompt-whisper.txt、prompt-summarize.txt
+        檔案存在就自動填入對應 key，yaml 中的明確設定優先。
+        """
+        base = self._config.get('courses', {}).get(course_name, {})
+        course_dir = Path(f"courses/{course_name}")
+
+        # 慣例檔案 → config key 對應
+        convention_files = {
+            'keywords_file': 'keywords.json',
+        }
+
+        for key, filename in convention_files.items():
+            if key not in base:
+                path = course_dir / filename
+                if path.exists():
+                    base[key] = str(path)
+
+        return base
     
     def get_paths_config(self) -> Dict[str, Any]:
         return self._config.get('paths', {})
