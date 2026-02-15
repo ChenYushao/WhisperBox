@@ -7,10 +7,10 @@ import sys
 import os
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional
+from typing import Optional
 
 from .config import config
-from .batch_processor import BatchProcessor, ProcessingTask
+from .batch_processor import BatchProcessor
 from .post_processor import PostProcessor
 from .status_tracker import StatusTracker
 
@@ -308,7 +308,7 @@ def main():
         return 1
     
     # 設定日誌（針對 process 指令傳入課程名稱）
-    course_name = getattr(args, 'course', None) if args.command == 'process' else None
+    course_name = getattr(args, 'course', None) if args.command in ('process', 'post-process') else None
     setup_logging(course_name)
     
     # 確保必要目錄存在

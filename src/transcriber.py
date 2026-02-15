@@ -2,7 +2,7 @@ import whisper
 import torch
 import logging
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List
 import json
 from .config import config
 
@@ -169,7 +169,6 @@ class WhisperTranscriber:
     def _get_tokenizer(self):
         """取得 Whisper tokenizer（一次性初始化）。"""
         if not hasattr(self, '_tokenizer'):
-            import whisper
             self._tokenizer = whisper.tokenizer.get_tokenizer(
                 multilingual=True, language='zh'
             )

@@ -1,5 +1,6 @@
 import os
 import asyncio
+import threading
 from pathlib import Path
 from typing import List, Dict, Optional
 import logging
@@ -24,9 +25,10 @@ class BatchProcessor:
         self.processing_config = config.get_processing_config()
         self.max_concurrent = self.processing_config.get('max_concurrent', 4)
         self.resume_on_failure = self.processing_config.get('resume_on_failure', True)
-        
+
         self.audio_splitter = AudioSplitter()
         self.transcriber = WhisperTranscriber(course_name=course_name)
+        self._transcribe_lock = threading.Lock()  # Whisper model 不是 thread-safe
         self.status_tracker = StatusTracker()
         
         self.course_config = config.get_course_config(course_name)
@@ -127,9 +129,11 @@ class BatchProcessor:
             Path(chunks_output_dir).mkdir(parents=True, exist_ok=True)
 
             transcriptions = []
+            failed_chunks = []
             for i, (chunk_file, start_time, end_time) in enumerate(chunks):
                 try:
-                    result = self.transcriber.transcribe_audio(chunk_file, start_time)
+                    with self._transcribe_lock:
+                        result = self.transcriber.transcribe_audio(chunk_file, start_time)
                     transcriptions.append(result)
 
                     # 立即保存 chunk 結果
@@ -149,10 +153,10 @@ class BatchProcessor:
 
                 except Exception as e:
                     logger.error(f"區塊轉錄失敗 {chunk_file}: {e}")
+                    failed_chunks.append((i, start_time, end_time, str(e)))
                     transcriptions.append({
                         'text': '',
                         'segments': [],
-                        'error': str(e)
                     })
             
             # 步驟3: 合併轉錄結果
@@ -189,11 +193,20 @@ class BatchProcessor:
                 except OSError:
                     pass
             
+            # 警告失敗的 chunks
+            if failed_chunks:
+                failed_ranges = [f"chunk {i}（{s:.0f}s-{e:.0f}s）" for i, s, e, _ in failed_chunks]
+                logger.warning(
+                    f"任務 {task.task_id} 有 {len(failed_chunks)} 個區塊轉錄失敗，"
+                    f"逐字稿中會有空洞: {', '.join(failed_ranges)}"
+                )
+
             # 更新狀態為完成
             self.status_tracker.update_task_status(task.task_id, 'completed', {
                 'output_file': raw_output_file,
                 'json_file': json_output_file,
                 'total_chunks': len(chunks),
+                'failed_chunks': len(failed_chunks),
                 'transcription_length': len(combined_result.get('text', ''))
             })
 
@@ -231,11 +244,12 @@ class BatchProcessor:
         tasks = []
         supported_formats = {'.mp3', '.wav', '.m4a', '.flac', '.aac', '.ogg'}
         
-        # 掃描音檔
+        # 掃描音檔（排序確保處理順序一致，利於 resume）
         audio_files = []
         for ext in supported_formats:
             audio_files.extend(input_path.glob(f"*{ext}"))
-        
+        audio_files.sort(key=lambda f: f.name)
+
         # 建立處理任務
         for audio_file in audio_files:
             task_id = f"{self.course_name}_{audio_file.stem}"

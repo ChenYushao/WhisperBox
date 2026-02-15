@@ -1,7 +1,7 @@
 import re
 import json
 from pathlib import Path
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Set
 import logging
 from datetime import datetime
 from pypinyin import pinyin, Style
@@ -40,17 +40,16 @@ class PostProcessor:
         if not Path(keywords_file).exists():
             logger.warning(f"關鍵字檔案不存在: {keywords_file}")
             return {}
+        if not keywords_file.endswith('.json'):
+            logger.warning(f"不支援的關鍵字檔案格式: {keywords_file}（僅支援 .json）")
+            return {}
         try:
             with open(keywords_file, 'r', encoding='utf-8') as f:
-                if keywords_file.endswith('.json'):
-                    data = json.load(f)
-                    cm = data.get('common_mistakes', {})
-                    rc = data.get('regex_corrections', {})
-                    logger.info(f"從外部檔案載入 {len(cm)} 個精確映射、{len(rc)} 個 regex 規則")
-                    return data
-                else:
-                    logger.warning("非 JSON 格式的關鍵字檔案，使用空映射")
-                    return {}
+                data = json.load(f)
+            cm = data.get('common_mistakes', {})
+            rc = data.get('regex_corrections', {})
+            logger.info(f"從外部檔案載入 {len(cm)} 個精確映射、{len(rc)} 個 regex 規則")
+            return data
         except Exception as e:
             logger.error(f"載入關鍵字檔案失敗: {e}")
             return {}
