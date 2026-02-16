@@ -209,26 +209,22 @@ async def process_course(args):
                 try:
                     json_files = [jf for _, jf in session_tasks]
 
-                    # 1. 合併逐字稿（帶時間戳）
+                    # 1. 合併逐字稿（帶時間戳，每行一句）
                     print(f"合併逐字稿: {session_name} ({len(json_files)} 個檔案)")
                     merged_transcript = _merge_transcripts(json_files)
-
-                    # 2. LLM 摘要（用純文字）
-                    print(f"摘要中: {session_name} ...")
-                    plain_text = _merge_transcripts_plain(json_files)
-                    summary_text = summarizer.summarize_text(plain_text)
-
-                    # 3. 兩份都過 OpenCC 轉繁體
                     merged_transcript = to_traditional(merged_transcript)
+
+                    transcript_file = transcript_dir / f"{session_name}.txt"
+                    transcript_file.write_text(merged_transcript, encoding='utf-8')
+                    print(f"✓ 逐字稿: {transcript_file}")
+
+                    # 2. LLM 摘要（用帶時間戳的逐字稿，議案切分更準確）
+                    print(f"摘要中: {session_name} ...")
+                    summary_text = summarizer.summarize_text(merged_transcript)
                     summary_text = to_traditional(summary_text)
 
-                    # 4. 寫入檔案
-                    transcript_file = transcript_dir / f"{session_name}.txt"
                     summary_file = summary_dir / f"{session_name}_summary.txt"
-                    transcript_file.write_text(merged_transcript, encoding='utf-8')
                     summary_file.write_text(summary_text, encoding='utf-8')
-
-                    print(f"✓ 逐字稿: {transcript_file}")
                     print(f"✓ 摘要: {summary_file}")
 
                 except Exception as e:
@@ -395,20 +391,25 @@ def summarize_course(args):
         try:
             session_json_files = [jf for _, jf in session_tasks]
 
-            print(f"合併逐字稿: {session_name} ({len(session_json_files)} 個檔案)")
-            merged_transcript = _merge_transcripts(session_json_files)
+            # 優先讀已存在的 transcript/*.txt（每行一句，議案切分更準確）
+            transcript_file = transcript_dir / f"{session_name}.txt"
+            if transcript_file.exists():
+                print(f"讀取逐字稿: {transcript_file}")
+                merged_transcript = transcript_file.read_text(encoding='utf-8')
+            else:
+                print(f"合併逐字稿: {session_name} ({len(session_json_files)} 個檔案)")
+                merged_transcript = _merge_transcripts(session_json_files)
+                merged_transcript = to_traditional(merged_transcript)
+                transcript_file.write_text(merged_transcript, encoding='utf-8')
+                print(f"✓ 逐字稿: {transcript_file}")
 
             print(f"摘要中: {session_name} ...")
-            plain_text = _merge_transcripts_plain(session_json_files)
-            summary_text = summarizer.summarize_text(plain_text)
+            summary_text = summarizer.summarize_text(merged_transcript)
 
             # OpenCC 轉繁體
-            merged_transcript = to_traditional(merged_transcript)
             summary_text = to_traditional(summary_text)
 
-            transcript_file = transcript_dir / f"{session_name}.txt"
             summary_file = summary_dir / f"{session_name}_summary.txt"
-            transcript_file.write_text(merged_transcript, encoding='utf-8')
             summary_file.write_text(summary_text, encoding='utf-8')
 
             print(f"✓ 逐字稿: {transcript_file}")

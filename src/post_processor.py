@@ -6,6 +6,7 @@ import logging
 from datetime import datetime
 from pypinyin import pinyin, Style
 from .config import config
+from .course_loader import load_course_module
 from .text_utils import to_traditional
 
 logger = logging.getLogger(__name__)
@@ -16,6 +17,7 @@ class PostProcessor:
         self.course_config = config.get_course_config(course_name)
         self.course_dir = f"courses/{course_name}"
         
+        self._course_post_processing = load_course_module(course_name, 'post_processing')
         self._keywords_data = self._load_keywords_data()
         self.common_mistakes = self._keywords_data.get('common_mistakes', {})
         self.regex_corrections = self._load_regex_corrections()
@@ -274,7 +276,10 @@ class PostProcessor:
             if self.course_config.get('terminology_correction', True):
                 processed_text = self._correct_terminology(processed_text)
 
-            # 6. 最終格式化
+            # 6. 課程專屬 pattern corrections
+            processed_text = self._pattern_corrections(processed_text)
+
+            # 7. 最終格式化
             processed_text = self._format_text(processed_text)
             
             # 儲存處理結果
@@ -352,9 +357,6 @@ class PostProcessor:
                     
                     logger.debug(f"術語校正: {wrong_term} → {correct_term} ({occurrence_count} 次)")
         
-        # 處理一些常見的模式錯誤
-        corrected_text = self._pattern_corrections(corrected_text)
-        
         if replacement_count > 0:
             logger.info(f"完成術語校正，共替換 {replacement_count} 個術語")
         
@@ -377,28 +379,10 @@ class PostProcessor:
         return corrected_text
 
     def _pattern_corrections(self, text: str) -> str:
-        # 宮位名稱前綴白名單，避免匹配到無關文字
-        gong_names = '命|財帛|官祿|事業|夫妻|子女|兄弟|父母|田宅|福德|疾厄|遷移|交友|奴僕|本|對'
-        star_names = '紫微|天機|太陽|武曲|天同|廉貞|天府|太陰|貪狼|巨門|天相|天梁|七殺|破軍'
-
-        corrections = [
-            # 宮位表達方式統一（限定已知宮位名稱）
-            (rf'在({gong_names})宮裡', r'在\1宮'),
-
-            # 四化表達統一（限定四化關鍵字）
-            (r'化成([祿權科忌])', r'化\1'),
-            (r'轉化為([祿權科忌])', r'化\1'),
-
-            # 常見口語化轉正式（限定已知星曜/宮位名稱）
-            (rf'這個({star_names})星', r'\1星'),
-            (rf'那個({gong_names})宮', r'\1宮'),
-        ]
-
-        corrected_text = text
-        for pattern, replacement in corrections:
-            corrected_text = re.sub(pattern, replacement, corrected_text)
-
-        return corrected_text
+        """載入並執行課程專屬的 pattern corrections。"""
+        if self._course_post_processing and hasattr(self._course_post_processing, 'pattern_corrections'):
+            return self._course_post_processing.pattern_corrections(text)
+        return text
 
     def _format_text(self, text: str) -> str:
         # 最終格式化

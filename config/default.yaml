@@ -30,7 +30,7 @@ llm:
   base_url: "http://localhost:11434"   # Ollama 或任何 OpenAI-compatible server
   chunk_size: 2000        # Map 分段字數
   temperature: 0.3
-  num_predict: 4096       # 最大生成 token 數
+  num_predict: 8192       # 最大生成 token 數
 
 courses:
   ziwei-astrology:
