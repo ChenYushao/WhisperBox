@@ -2,9 +2,11 @@
 
 import argparse
 import asyncio
+import json
 import logging
-import sys
 import os
+import sys
+from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -13,6 +15,8 @@ from .config import config
 from .batch_processor import BatchProcessor
 from .post_processor import PostProcessor
 from .status_tracker import StatusTracker
+from .summarizer import Summarizer
+from .text_utils import to_traditional
 
 def setup_logging(course_name: Optional[str] = None):
     log_config = config.get('logging', {})
@@ -50,6 +54,84 @@ def setup_logging(course_name: Optional[str] = None):
     # 設定 FFmpeg 和 Whisper 的日誌等級
     logging.getLogger('whisper').setLevel(logging.WARNING)
     logging.getLogger('ffmpeg').setLevel(logging.WARNING)
+
+def _group_by_session(successful_tasks, input_dir: str):
+    """將轉錄結果按 session 分組。子目錄內的檔案同屬一個 session，
+    直接在 input/ 下的檔案各自獨立。"""
+    input_path = Path(input_dir)
+    sessions = defaultdict(list)
+
+    for task_id, json_file in successful_tasks:
+        # 從 task_id 反推原始音檔的父目錄
+        # task_id 格式: course_sessionName_fileStem 或 course_fileStem
+        json_path = Path(json_file)
+        file_stem = json_path.stem
+
+        # 檢查是否來自子目錄：掃描 input 子目錄找匹配
+        matched_session = None
+        if input_path.exists():
+            for subdir in input_path.iterdir():
+                if subdir.is_dir():
+                    for audio in subdir.iterdir():
+                        if audio.stem == file_stem:
+                            matched_session = subdir.name
+                            break
+                if matched_session:
+                    break
+
+        session_name = matched_session or file_stem
+        sessions[session_name].append((task_id, json_file))
+
+    # 每個 session 內按檔名排序
+    for session_name in sessions:
+        sessions[session_name].sort(key=lambda x: Path(x[1]).stem)
+
+    return dict(sessions)
+
+
+def _merge_transcripts(json_files: list) -> str:
+    """合併多個轉錄 JSON 的文字內容，帶時間戳。
+    按檔案順序串接（不做時間排序，因為各檔時間戳各自從 0 開始）。"""
+    lines = []
+    cumulative_offset = 0.0
+
+    for json_file in json_files:
+        with open(json_file, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+        segments = data.get('segments', [])
+
+        max_end = 0.0
+        for seg in segments:
+            start = seg.get('start', 0) + cumulative_offset
+            end = seg.get('end', 0) + cumulative_offset
+            text = seg.get('text', '').strip()
+            if text:
+                h1, m1, s1 = int(start // 3600), int((start % 3600) // 60), int(start % 60)
+                h2, m2, s2 = int(end // 3600), int((end % 3600) // 60), int(end % 60)
+                lines.append(f"[{h1:02d}:{m1:02d}:{s1:02d} - {h2:02d}:{m2:02d}:{s2:02d}] {text}")
+            raw_end = seg.get('end', 0)
+            if raw_end > max_end:
+                max_end = raw_end
+
+        # 下一個檔案的時間接續上一個檔案的結尾
+        cumulative_offset += max_end
+
+    return "\n\n".join(lines)
+
+
+def _merge_transcripts_plain(json_files: list) -> str:
+    """合併多個轉錄 JSON 的純文字（不帶時間戳，給 LLM 用）。"""
+    texts = []
+    for json_file in json_files:
+        with open(json_file, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+        text = data.get('text', '')
+        if not text and 'segments' in data:
+            text = ''.join(seg.get('text', '') for seg in data['segments'])
+        if text.strip():
+            texts.append(text.strip())
+    return '\n'.join(texts)
+
 
 async def process_course(args):
     course_name = args.course
@@ -97,8 +179,11 @@ async def process_course(args):
                 successful_tasks.append((task_id, result['output']))
                 print(f"✓ {task_id}: {result['output']}")
 
-        # 後處理
-        if not args.no_post_process and successful_tasks:
+        course_config = config.get_course_config(course_name)
+
+        # 後處理（CLI --no-post-process 或課程設定 post_process: false 都會跳過）
+        should_post_process = not args.no_post_process and course_config.get('post_process', True)
+        if should_post_process and successful_tasks:
             post_processor = PostProcessor(course_name)
             print("\n開始後處理...")
 
@@ -108,7 +193,48 @@ async def process_course(args):
                     print(f"✓ 後處理完成: {processed_file}")
                 except Exception as e:
                     print(f"✗ 後處理失敗 {task_id}: {e}")
-        
+
+        # LLM 摘要（課程設定 summarize: true 時自動執行）
+        if course_config.get('summarize') and successful_tasks:
+            print("\n開始合併逐字稿與 LLM 摘要...")
+            transcript_dir = Path(f"courses/{course_name}/output/transcript")
+            summary_dir = Path(f"courses/{course_name}/output/summary")
+            transcript_dir.mkdir(parents=True, exist_ok=True)
+            summary_dir.mkdir(parents=True, exist_ok=True)
+
+            sessions = _group_by_session(successful_tasks, input_dir)
+            summarizer = Summarizer(course_name)
+
+            for session_name, session_tasks in sessions.items():
+                try:
+                    json_files = [jf for _, jf in session_tasks]
+
+                    # 1. 合併逐字稿（帶時間戳）
+                    print(f"合併逐字稿: {session_name} ({len(json_files)} 個檔案)")
+                    merged_transcript = _merge_transcripts(json_files)
+
+                    # 2. LLM 摘要（用純文字）
+                    print(f"摘要中: {session_name} ...")
+                    plain_text = _merge_transcripts_plain(json_files)
+                    summary_text = summarizer.summarize_text(plain_text)
+
+                    # 3. 兩份都過 OpenCC 轉繁體
+                    merged_transcript = to_traditional(merged_transcript)
+                    summary_text = to_traditional(summary_text)
+
+                    # 4. 寫入檔案
+                    transcript_file = transcript_dir / f"{session_name}.txt"
+                    summary_file = summary_dir / f"{session_name}_summary.txt"
+                    transcript_file.write_text(merged_transcript, encoding='utf-8')
+                    summary_file.write_text(summary_text, encoding='utf-8')
+
+                    print(f"✓ 逐字稿: {transcript_file}")
+                    print(f"✓ 摘要: {summary_file}")
+
+                except Exception as e:
+                    print(f"✗ {session_name} 摘要失敗: {e}")
+                    logging.exception("摘要失敗: %s", session_name)
+
         # 顯示處理摘要
         summary = processor.status_tracker.get_processing_summary()
         print(f"\n處理摘要:")
@@ -230,6 +356,72 @@ def post_process_course(args):
     print(f"\n完成: {success_count}/{len(json_files)} 個檔案")
     return 0 if success_count == len(json_files) else 1
 
+def summarize_course(args):
+    course_name = args.course
+    input_dir = f"courses/{course_name}/input"
+    raw_dir = Path(f"courses/{course_name}/output/raw")
+
+    if not raw_dir.exists():
+        print(f"錯誤: 找不到轉錄輸出目錄 - {raw_dir}")
+        print(f"請先執行: uv run python -m src.main process {course_name}")
+        return 1
+
+    json_files = sorted(raw_dir.glob("*.json"))
+    if not json_files:
+        print("沒有找到已轉錄的 JSON 檔案")
+        return 0
+
+    # 建立 (fake_task_id, json_path) 的列表，供 _group_by_session 使用
+    tasks_for_grouping = [(f.stem, str(f)) for f in json_files]
+
+    if args.files:
+        file_stems = {Path(f).stem for f in args.files}
+        tasks_for_grouping = [(tid, jf) for tid, jf in tasks_for_grouping if Path(jf).stem in file_stems]
+
+    if not tasks_for_grouping:
+        print("沒有找到匹配的 JSON 檔案")
+        return 0
+
+    sessions = _group_by_session(tasks_for_grouping, input_dir)
+    transcript_dir = Path(f"courses/{course_name}/output/transcript")
+    summary_dir = Path(f"courses/{course_name}/output/summary")
+    transcript_dir.mkdir(parents=True, exist_ok=True)
+    summary_dir.mkdir(parents=True, exist_ok=True)
+
+    summarizer = Summarizer(course_name)
+    success_count = 0
+
+    for session_name, session_tasks in sessions.items():
+        try:
+            session_json_files = [jf for _, jf in session_tasks]
+
+            print(f"合併逐字稿: {session_name} ({len(session_json_files)} 個檔案)")
+            merged_transcript = _merge_transcripts(session_json_files)
+
+            print(f"摘要中: {session_name} ...")
+            plain_text = _merge_transcripts_plain(session_json_files)
+            summary_text = summarizer.summarize_text(plain_text)
+
+            # OpenCC 轉繁體
+            merged_transcript = to_traditional(merged_transcript)
+            summary_text = to_traditional(summary_text)
+
+            transcript_file = transcript_dir / f"{session_name}.txt"
+            summary_file = summary_dir / f"{session_name}_summary.txt"
+            transcript_file.write_text(merged_transcript, encoding='utf-8')
+            summary_file.write_text(summary_text, encoding='utf-8')
+
+            print(f"✓ 逐字稿: {transcript_file}")
+            print(f"✓ 摘要: {summary_file}")
+            success_count += 1
+        except Exception as e:
+            print(f"✗ {session_name}: {e}")
+            logging.exception("摘要失敗: %s", session_name)
+
+    print(f"\n完成: {success_count}/{len(sessions)} 個 session")
+    return 0 if success_count == len(sessions) else 1
+
+
 def list_courses(args):
     courses_dir = Path("courses")
     
@@ -247,7 +439,8 @@ def list_courses(args):
                 supported_formats = {'.mp3', '.wav', '.m4a', '.flac', '.aac', '.ogg'}
                 for ext in supported_formats:
                     audio_files.extend(input_dir.glob(f"*{ext}"))
-            
+                    audio_files.extend(input_dir.glob(f"*/*{ext}"))
+
             print(f"  {course_dir.name}: {len(audio_files)} 個音檔")
 
 def main():
@@ -286,6 +479,11 @@ def main():
     pp_parser.add_argument('course', help='課程名稱')
     pp_parser.add_argument('--files', nargs='+', help='指定要處理的檔案名稱')
 
+    # summarize 指令
+    sum_parser = subparsers.add_parser('summarize', help='對轉錄結果生成 LLM 摘要')
+    sum_parser.add_argument('course', help='課程名稱')
+    sum_parser.add_argument('--files', nargs='+', help='指定要摘要的檔案名稱')
+
     # status 指令
     status_parser = subparsers.add_parser('status', help='查看處理狀態')
     status_parser.add_argument('--task-id', help='查看特定任務狀態')
@@ -308,7 +506,7 @@ def main():
         return 1
     
     # 設定日誌（針對 process 指令傳入課程名稱）
-    course_name = getattr(args, 'course', None) if args.command in ('process', 'post-process') else None
+    course_name = getattr(args, 'course', None) if args.command in ('process', 'post-process', 'summarize') else None
     setup_logging(course_name)
     
     # 確保必要目錄存在
@@ -320,6 +518,8 @@ def main():
             return asyncio.run(process_course(args))
         elif args.command == 'post-process':
             return post_process_course(args)
+        elif args.command == 'summarize':
+            return summarize_course(args)
         elif args.command == 'status':
             show_status(args)
             return 0

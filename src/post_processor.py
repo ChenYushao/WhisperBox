@@ -5,8 +5,8 @@ from typing import Dict, List, Set
 import logging
 from datetime import datetime
 from pypinyin import pinyin, Style
-import opencc
 from .config import config
+from .text_utils import to_traditional
 
 logger = logging.getLogger(__name__)
 
@@ -16,8 +16,6 @@ class PostProcessor:
         self.course_config = config.get_course_config(course_name)
         self.course_dir = f"courses/{course_name}"
         
-        self._t2s_converter = opencc.OpenCC('t2s')
-        self._s2tw_converter = opencc.OpenCC('s2tw')
         self._keywords_data = self._load_keywords_data()
         self.common_mistakes = self._keywords_data.get('common_mistakes', {})
         self.regex_corrections = self._load_regex_corrections()
@@ -28,8 +26,7 @@ class PostProcessor:
 
     def _s2t_convert(self, text: str) -> str:
         """使用 OpenCC 將簡體轉為臺灣繁體（先統一轉簡體再轉繁體，避免簡繁混雜時詞組辭典失效）"""
-        simplified = self._t2s_converter.convert(text)
-        return self._s2tw_converter.convert(simplified)
+        return to_traditional(text)
 
     def _load_keywords_data(self) -> Dict:
         """載入完整的 keywords.json 資料"""

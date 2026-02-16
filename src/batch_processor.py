@@ -240,26 +240,43 @@ class BatchProcessor:
         input_path = Path(input_dir)
         if not input_path.exists():
             raise FileNotFoundError(f"輸入目錄不存在: {input_dir}")
-        
+
         tasks = []
         supported_formats = {'.mp3', '.wav', '.m4a', '.flac', '.aac', '.ogg'}
-        
-        # 掃描音檔（排序確保處理順序一致，利於 resume）
+
+        # 掃描音檔：input/ 直接下的檔案 + 子目錄內的檔案
         audio_files = []
         for ext in supported_formats:
             audio_files.extend(input_path.glob(f"*{ext}"))
-        audio_files.sort(key=lambda f: f.name)
+            audio_files.extend(input_path.glob(f"*/*{ext}"))
+        audio_files.sort(key=lambda f: (f.parent.name, f.name))
+
+        # 檢查檔名衝突：不同目錄下的同名檔案會導致 raw 輸出互相覆蓋
+        seen_stems = {}
+        for af in audio_files:
+            if af.stem in seen_stems:
+                raise ValueError(
+                    f"檔名衝突: '{af.stem}' 同時存在於 "
+                    f"'{seen_stems[af.stem].parent}' 和 '{af.parent}'，"
+                    f"請重新命名其中一個檔案"
+                )
+            seen_stems[af.stem] = af
 
         # 建立處理任務
         for audio_file in audio_files:
-            task_id = f"{self.course_name}_{audio_file.stem}"
-            
+            # 子目錄內的檔案: task_id 帶上目錄名
+            if audio_file.parent != input_path:
+                session_name = audio_file.parent.name
+                task_id = f"{self.course_name}_{session_name}_{audio_file.stem}"
+            else:
+                task_id = f"{self.course_name}_{audio_file.stem}"
+
             tasks.append(ProcessingTask(
                 audio_file=str(audio_file),
                 course_name=self.course_name,
                 task_id=task_id
             ))
-        
+
         logger.info(f"掃描到 {len(tasks)} 個音檔待處理")
         return tasks
 

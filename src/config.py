@@ -86,6 +86,9 @@ class Config:
 
         return result
     
+    def get_llm_config(self) -> Dict[str, Any]:
+        return self._config.get('llm', {})
+
     def get_paths_config(self) -> Dict[str, Any]:
         return self._config.get('paths', {})
     
