@@ -14,6 +14,8 @@ logger = logging.getLogger(__name__)
 
 # 時間戳 pattern（例如 [00:01:23 - 00:02:34]）
 _TIMESTAMP_RE = re.compile(r'\[[\d:. -]+\]\s*')
+_AGENDA_RE = re.compile(r'第([一二三四五六七八九十]+|\d+)案')
+_SECTION_RE = re.compile(r'(報告事項|討論事項|承認及討論事項)')
 
 # 中文數字對照（用於「第X案」的 X）
 _CN_NUMS = {
@@ -70,30 +72,18 @@ def _split_by_agenda(text: str) -> List[Dict]:
     """
     lines = text.split('\n')
 
-    # 時間戳 pattern（例如 [00:01:23 - 00:02:34]）
-    timestamp_re = _TIMESTAMP_RE
-
-    # 找出所有「第X案」的位置
-    # 支援：第一案、第二案...第十案、第6案、第7案
-    agenda_pattern = re.compile(
-        r'第([一二三四五六七八九十]+|\d+)案'
-    )
-    # 偵測報告/討論分界
-    section_pattern = re.compile(r'(報告事項|討論事項|承認及討論事項)')
-
     agenda_positions = []  # [(line_idx, case_num, raw_match)]
     section_changes = []   # [(line_idx, section_type)]
 
     for i, line in enumerate(lines):
-        # 去掉時間戳再做 pattern 匹配（避免時間戳干擾）
-        clean_line = timestamp_re.sub('', line)
+        clean_line = _TIMESTAMP_RE.sub('', line)
 
-        sec_match = section_pattern.search(clean_line)
+        sec_match = _SECTION_RE.search(clean_line)
         if sec_match:
             sec_type = '討論' if '討論' in sec_match.group(1) else '報告'
             section_changes.append((i, sec_type))
 
-        match = agenda_pattern.search(clean_line)
+        match = _AGENDA_RE.search(clean_line)
         if match:
             raw_num = match.group(1)
             if raw_num.isdigit():
@@ -138,7 +128,7 @@ def _split_by_agenda(text: str) -> List[Dict]:
         start = item['line_idx']
         end = filtered[i + 1]['line_idx'] if i + 1 < len(filtered) else len(lines)
         raw_lines = lines[start:end]
-        clean_lines = [timestamp_re.sub('', l) for l in raw_lines]
+        clean_lines = [_TIMESTAMP_RE.sub('', l) for l in raw_lines]
         item['text'] = '\n'.join(clean_lines)
         agendas.append(item)
 
@@ -200,7 +190,6 @@ def _fill_gaps(agendas: List[Dict], text: str, base) -> List[Dict]:
     if not agendas:
         return agendas
 
-    timestamp_re = _TIMESTAMP_RE
     lines = text.split('\n')
 
     # 收集每個 section 已存在的案號
@@ -297,9 +286,8 @@ def _fill_gaps(agendas: List[Dict], text: str, base) -> List[Dict]:
 
 def _extract_header_text(text: str, first_agenda_line: int) -> str:
     """提取會議開頭（第一案之前）的文字，去掉時間戳。"""
-    timestamp_re = _TIMESTAMP_RE
     lines = text.split('\n')
-    clean_lines = [timestamp_re.sub('', l) for l in lines[:first_agenda_line]]
+    clean_lines = [_TIMESTAMP_RE.sub('', l) for l in lines[:first_agenda_line]]
     return '\n'.join(clean_lines)
 
 
