@@ -195,6 +195,19 @@ def _extract_header(header_text: str, base) -> Dict[str, str]:
         logger.warning("Header JSON 解析失敗，fallback 到 KV 解析: %s", result[:200])
         parsed = base._parse_key_value(result)
 
+    # 檢查是否有必要欄位為空，retry 一次
+    empty_keys = [k for k in ('時間', '地點', '出席人員') if not parsed.get(k)]
+    if empty_keys:
+        logger.warning("Header 欄位為空 %s，retry 一次", empty_keys)
+        retry_result = base._call_llm(prompt, header_text, json_schema=_HEADER_SCHEMA)
+        try:
+            retry_parsed = json.loads(retry_result)
+            for k in empty_keys:
+                if retry_parsed.get(k):
+                    parsed[k] = retry_parsed[k]
+        except json.JSONDecodeError:
+            pass
+
     return parsed
 
 
@@ -226,6 +239,19 @@ def _extract_agenda_info(agenda: Dict, base) -> Dict[str, str]:
     except json.JSONDecodeError:
         logger.warning("議案 %s JSON 解析失敗，fallback 到 KV 解析: %s", label, result[:200])
         parsed = base._parse_key_value(result)
+
+    # 檢查是否有必要欄位為空，retry 一次
+    empty_keys = [k for k in ('提案單位', '案由', '說明') if not parsed.get(k)]
+    if empty_keys:
+        logger.warning("議案 %s 欄位為空 %s，retry 一次", label, empty_keys)
+        retry_result = base._call_llm(prompt, context, json_schema=_AGENDA_SCHEMA)
+        try:
+            retry_parsed = json.loads(retry_result)
+            for k in empty_keys:
+                if retry_parsed.get(k):
+                    parsed[k] = retry_parsed[k]
+        except json.JSONDecodeError:
+            pass
 
     # 確保必要欄位存在
     required_keys = {'提案單位', '案由', '說明', '結論'}

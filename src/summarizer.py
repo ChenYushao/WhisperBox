@@ -199,6 +199,7 @@ class Summarizer:
             ],
             "stream": False,
             "format": json_schema,
+            "think": False,
             "options": {
                 "temperature": self.temperature,
                 "num_predict": self.num_predict,
