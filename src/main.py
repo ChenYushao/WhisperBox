@@ -119,18 +119,40 @@ def _merge_transcripts(json_files: list) -> str:
     return "\n\n".join(lines)
 
 
-def _merge_transcripts_plain(json_files: list) -> str:
-    """合併多個轉錄 JSON 的純文字（不帶時間戳，給 LLM 用）。"""
-    texts = []
-    for json_file in json_files:
-        with open(json_file, 'r', encoding='utf-8') as f:
-            data = json.load(f)
-        text = data.get('text', '')
-        if not text and 'segments' in data:
-            text = ''.join(seg.get('text', '') for seg in data['segments'])
-        if text.strip():
-            texts.append(text.strip())
-    return '\n'.join(texts)
+def _summarize_sessions(sessions: dict, summarizer,
+                        transcript_dir: Path, summary_dir: Path) -> int:
+    """共用的 session 摘要邏輯。回傳成功數。"""
+    success_count = 0
+    for session_name, session_tasks in sessions.items():
+        try:
+            json_files = [jf for _, jf in session_tasks]
+
+            # 優先讀已存在的 transcript（避免重新合併）
+            transcript_file = transcript_dir / f"{session_name}.txt"
+            if transcript_file.exists():
+                print(f"讀取逐字稿: {transcript_file}")
+                merged_transcript = transcript_file.read_text(encoding='utf-8')
+            else:
+                print(f"合併逐字稿: {session_name} ({len(json_files)} 個檔案)")
+                merged_transcript = _merge_transcripts(json_files)
+                merged_transcript = to_traditional(merged_transcript)
+                transcript_file.write_text(merged_transcript, encoding='utf-8')
+                print(f"✓ 逐字稿: {transcript_file}")
+
+            # LLM 摘要
+            print(f"摘要中: {session_name} ...")
+            summary_text = summarizer.summarize_text(merged_transcript)
+            summary_text = to_traditional(summary_text)
+
+            summary_file = summary_dir / f"{session_name}_summary.txt"
+            summary_file.write_text(summary_text, encoding='utf-8')
+            print(f"✓ 摘要: {summary_file}")
+            success_count += 1
+        except Exception as e:
+            print(f"✗ {session_name} 摘要失敗: {e}")
+            logging.exception("摘要失敗: %s", session_name)
+
+    return success_count
 
 
 async def process_course(args):
@@ -204,32 +226,8 @@ async def process_course(args):
 
             sessions = _group_by_session(successful_tasks, input_dir)
             summarizer = Summarizer(course_name)
-
-            for session_name, session_tasks in sessions.items():
-                try:
-                    json_files = [jf for _, jf in session_tasks]
-
-                    # 1. 合併逐字稿（帶時間戳，每行一句）
-                    print(f"合併逐字稿: {session_name} ({len(json_files)} 個檔案)")
-                    merged_transcript = _merge_transcripts(json_files)
-                    merged_transcript = to_traditional(merged_transcript)
-
-                    transcript_file = transcript_dir / f"{session_name}.txt"
-                    transcript_file.write_text(merged_transcript, encoding='utf-8')
-                    print(f"✓ 逐字稿: {transcript_file}")
-
-                    # 2. LLM 摘要（用帶時間戳的逐字稿，議案切分更準確）
-                    print(f"摘要中: {session_name} ...")
-                    summary_text = summarizer.summarize_text(merged_transcript)
-                    summary_text = to_traditional(summary_text)
-
-                    summary_file = summary_dir / f"{session_name}_summary.txt"
-                    summary_file.write_text(summary_text, encoding='utf-8')
-                    print(f"✓ 摘要: {summary_file}")
-
-                except Exception as e:
-                    print(f"✗ {session_name} 摘要失敗: {e}")
-                    logging.exception("摘要失敗: %s", session_name)
+            _summarize_sessions(sessions, summarizer,
+                                transcript_dir, summary_dir)
 
         # 顯示處理摘要
         summary = processor.status_tracker.get_processing_summary()
@@ -385,39 +383,9 @@ def summarize_course(args):
     summary_dir.mkdir(parents=True, exist_ok=True)
 
     summarizer = Summarizer(course_name)
-    success_count = 0
-
-    for session_name, session_tasks in sessions.items():
-        try:
-            session_json_files = [jf for _, jf in session_tasks]
-
-            # 優先讀已存在的 transcript/*.txt（每行一句，議案切分更準確）
-            transcript_file = transcript_dir / f"{session_name}.txt"
-            if transcript_file.exists():
-                print(f"讀取逐字稿: {transcript_file}")
-                merged_transcript = transcript_file.read_text(encoding='utf-8')
-            else:
-                print(f"合併逐字稿: {session_name} ({len(session_json_files)} 個檔案)")
-                merged_transcript = _merge_transcripts(session_json_files)
-                merged_transcript = to_traditional(merged_transcript)
-                transcript_file.write_text(merged_transcript, encoding='utf-8')
-                print(f"✓ 逐字稿: {transcript_file}")
-
-            print(f"摘要中: {session_name} ...")
-            summary_text = summarizer.summarize_text(merged_transcript)
-
-            # OpenCC 轉繁體
-            summary_text = to_traditional(summary_text)
-
-            summary_file = summary_dir / f"{session_name}_summary.txt"
-            summary_file.write_text(summary_text, encoding='utf-8')
-
-            print(f"✓ 逐字稿: {transcript_file}")
-            print(f"✓ 摘要: {summary_file}")
-            success_count += 1
-        except Exception as e:
-            print(f"✗ {session_name}: {e}")
-            logging.exception("摘要失敗: %s", session_name)
+    success_count = _summarize_sessions(
+        sessions, summarizer, transcript_dir, summary_dir
+    )
 
     print(f"\n完成: {success_count}/{len(sessions)} 個 session")
     return 0 if success_count == len(sessions) else 1
@@ -537,7 +505,7 @@ def main():
             print(f"未知指令: {args.command}")
             return 1
     except Exception as e:
-        logging.exception(f"執行指令失敗: {args.command}")
+        logging.exception("執行指令失敗: %s", args.command)
         print(f"執行失敗: {e}")
         return 1
 

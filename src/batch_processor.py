@@ -30,13 +30,13 @@ class BatchProcessor:
         self.transcriber = WhisperTranscriber(course_name=course_name)
         self._transcribe_lock = threading.Lock()  # Whisper model 不是 thread-safe
         self.status_tracker = StatusTracker()
-        
+
         self.course_config = config.get_course_config(course_name)
         self.course_dir = f"courses/{course_name}"
-    
+
     async def process_batch(self, tasks: List[ProcessingTask]) -> Dict[str, Dict]:
-        logger.info(f"開始批次處理 {len(tasks)} 個檔案")
-        
+        logger.info("開始批次處理 %d 個檔案", len(tasks))
+
         # 初始化狀態追蹤
         for task in tasks:
             self.status_tracker.init_task(task.task_id, {
@@ -44,31 +44,32 @@ class BatchProcessor:
                 'course_name': task.course_name,
                 'status': 'pending'
             })
-        
+
         # 使用信號量控制並發數量
         semaphore = asyncio.Semaphore(self.max_concurrent)
-        
+
         # 建立處理任務
         processing_tasks = [
             self._process_single_task(semaphore, task)
             for task in tasks
         ]
-        
+
         # 並行執行所有任務
         results = await asyncio.gather(*processing_tasks, return_exceptions=True)
-        
+
         # 整理結果
         final_results = {}
         for task, result in zip(tasks, results):
             if isinstance(result, Exception):
-                logger.error(f"任務失敗 {task.task_id}: {result}")
+                logger.error("任務失敗 %s: %s", task.task_id, result)
                 final_results[task.task_id] = {'success': False, 'error': str(result)}
             else:
                 final_results[task.task_id] = {'success': True, 'output': result}
-        
-        logger.info(f"批次處理完成，成功: {sum(1 for r in results if not isinstance(r, Exception))} 個")
+
+        logger.info("批次處理完成，成功: %d 個",
+                     sum(1 for r in results if not isinstance(r, Exception)))
         return final_results
-    
+
     async def _process_single_task(self, semaphore: asyncio.Semaphore, task: ProcessingTask) -> str:
         async with semaphore:
             loop = asyncio.get_running_loop()
@@ -77,36 +78,36 @@ class BatchProcessor:
                 self._process_task_sync,
                 task
             )
-    
+
     def _process_task_sync(self, task: ProcessingTask) -> str:
         try:
-            logger.info(f"處理任務: {task.task_id}")
-            
+            logger.info("處理任務: %s", task.task_id)
+
             # 更新狀態為處理中
             self.status_tracker.update_task_status(task.task_id, 'processing', {
                 'stage': 'starting'
             })
-            
+
             # 檢查是否需要恢復處理
             if self.resume_on_failure:
                 existing_result = self._check_existing_result(task)
                 if existing_result:
-                    logger.info(f"發現已完成的結果: {task.task_id}")
+                    logger.info("發現已完成的結果: %s", task.task_id)
                     self.status_tracker.update_task_status(task.task_id, 'completed', {
                         'output_file': existing_result,
                         'stage': 'completed',
                         'skipped': True
                     })
                     return existing_result
-            
+
             # 步驟1: 音檔切分
             self.status_tracker.update_task_status(task.task_id, 'processing', {
                 'stage': 'splitting'
             })
-            
+
             temp_dir = f"{self.course_dir}/temp/{Path(task.audio_file).stem}"
             Path(temp_dir).mkdir(parents=True, exist_ok=True)
-            
+
             # split_audio 回傳 List[Tuple[file_path, start_time, end_time]]
             chunks = self.audio_splitter.split_audio(
                 task.audio_file,
@@ -143,7 +144,8 @@ class BatchProcessor:
                     self.transcriber.save_transcription(result, chunk_output_file, 'txt')
                     self.transcriber.save_transcription(result, chunk_json_file, 'json')
 
-                    logger.info(f"Chunk {i+1}/{len(chunks)} 完成並保存: {chunk_output_file}")
+                    logger.info("Chunk %d/%d 完成並保存: %s",
+                                i + 1, len(chunks), chunk_output_file)
 
                     self.status_tracker.update_task_status(task.task_id, 'processing', {
                         'stage': 'transcribing',
@@ -152,31 +154,31 @@ class BatchProcessor:
                     })
 
                 except Exception as e:
-                    logger.error(f"區塊轉錄失敗 {chunk_file}: {e}")
+                    logger.error("區塊轉錄失敗 %s: %s", chunk_file, e)
                     failed_chunks.append((i, start_time, end_time, str(e)))
                     transcriptions.append({
                         'text': '',
                         'segments': [],
                     })
-            
+
             # 步驟3: 合併轉錄結果
             self.status_tracker.update_task_status(task.task_id, 'processing', {
                 'stage': 'combining'
             })
-            
+
             combined_result = self.transcriber.combine_transcriptions(transcriptions)
-            
+
             # 步驟4: 儲存原始轉錄
             raw_output_dir = f"{self.course_dir}/output/raw"
             Path(raw_output_dir).mkdir(parents=True, exist_ok=True)
-            
+
             raw_output_file = f"{raw_output_dir}/{base_name}.txt"
             self.transcriber.save_transcription(
                 combined_result,
                 raw_output_file,
                 'txt'
             )
-            
+
             # 儲存 JSON 格式（含詳細資訊）
             json_output_file = f"{raw_output_dir}/{base_name}.json"
             self.transcriber.save_transcription(
@@ -184,7 +186,7 @@ class BatchProcessor:
                 json_output_file,
                 'json'
             )
-            
+
             # 步驟5: 清理暫存檔案
             if config.get('processing.temp_cleanup', False):
                 self.audio_splitter.cleanup_chunks(chunks)
@@ -192,13 +194,15 @@ class BatchProcessor:
                     os.rmdir(temp_dir)
                 except OSError:
                     pass
-            
+
             # 警告失敗的 chunks
             if failed_chunks:
-                failed_ranges = [f"chunk {i}（{s:.0f}s-{e:.0f}s）" for i, s, e, _ in failed_chunks]
+                failed_ranges = [
+                    "chunk %d（%.0fs-%.0fs）" % (i, s, e) for i, s, e, _ in failed_chunks
+                ]
                 logger.warning(
-                    f"任務 {task.task_id} 有 {len(failed_chunks)} 個區塊轉錄失敗，"
-                    f"逐字稿中會有空洞: {', '.join(failed_ranges)}"
+                    "任務 %s 有 %d 個區塊轉錄失敗，逐字稿中會有空洞: %s",
+                    task.task_id, len(failed_chunks), ', '.join(failed_ranges)
                 )
 
             # 更新狀態為完成
@@ -210,17 +214,17 @@ class BatchProcessor:
                 'transcription_length': len(combined_result.get('text', ''))
             })
 
-            logger.info(f"任務完成: {task.task_id}")
+            logger.info("任務完成: %s", task.task_id)
             return json_output_file
-            
+
         except Exception as e:
             # 更新狀態為失敗
             self.status_tracker.update_task_status(task.task_id, 'failed', {
                 'error': str(e)
             })
-            logger.error(f"任務失敗 {task.task_id}: {e}")
+            logger.error("任務失敗 %s: %s", task.task_id, e)
             raise
-    
+
     def _check_existing_result(self, task: ProcessingTask) -> Optional[str]:
         base_name = Path(task.audio_file).stem
         json_output_file = f"{self.course_dir}/output/raw/{base_name}.json"
@@ -235,11 +239,11 @@ class BatchProcessor:
                 pass
 
         return None
-    
+
     def scan_input_directory(self, input_dir: str) -> List[ProcessingTask]:
         input_path = Path(input_dir)
         if not input_path.exists():
-            raise FileNotFoundError(f"輸入目錄不存在: {input_dir}")
+            raise FileNotFoundError("輸入目錄不存在: %s" % input_dir)
 
         tasks = []
         supported_formats = {'.mp3', '.wav', '.m4a', '.flac', '.aac', '.ogg'}
@@ -256,9 +260,8 @@ class BatchProcessor:
         for af in audio_files:
             if af.stem in seen_stems:
                 raise ValueError(
-                    f"檔名衝突: '{af.stem}' 同時存在於 "
-                    f"'{seen_stems[af.stem].parent}' 和 '{af.parent}'，"
-                    f"請重新命名其中一個檔案"
+                    "檔名衝突: '%s' 同時存在於 '%s' 和 '%s'，請重新命名其中一個檔案"
+                    % (af.stem, seen_stems[af.stem].parent, af.parent)
                 )
             seen_stems[af.stem] = af
 
@@ -277,13 +280,13 @@ class BatchProcessor:
                 task_id=task_id
             ))
 
-        logger.info(f"掃描到 {len(tasks)} 個音檔待處理")
+        logger.info("掃描到 %d 個音檔待處理", len(tasks))
         return tasks
 
     def resume_failed_tasks(self) -> List[ProcessingTask]:
         all_status = self.status_tracker.get_all_status()
         failed_tasks = []
-        
+
         for task_id, status_data in all_status.items():
             if status_data.get('status') == 'failed':
                 # 重建任務物件
@@ -293,5 +296,5 @@ class BatchProcessor:
                     task_id=task_id
                 )
                 failed_tasks.append(task)
-        
+
         return failed_tasks

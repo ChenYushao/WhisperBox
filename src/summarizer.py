@@ -1,6 +1,7 @@
 import json
 import logging
 import re
+import time
 import urllib.request
 import urllib.error
 from pathlib import Path
@@ -57,20 +58,6 @@ class Summarizer:
             fallback_prompt = self.agenda_prompt or MAP_PROMPT
             return self._call_llm(fallback_prompt, text)
         return self._map_reduce(text)
-
-    def summarize(self, input_file: str) -> str:
-        """從轉錄 JSON 檔案讀取文字並摘要。"""
-        text = self._extract_text(input_file)
-        return self.summarize_text(text)
-
-    def _extract_text(self, input_file: str) -> str:
-        with open(input_file, 'r', encoding='utf-8') as f:
-            data = json.load(f)
-        if isinstance(data, dict) and 'text' in data:
-            return data['text']
-        if isinstance(data, dict) and 'segments' in data:
-            return ''.join(seg.get('text', '') for seg in data['segments'])
-        raise ValueError(f"無法從 JSON 中提取文字: {input_file}")
 
     # ── 通用 KV 解析 ──
 
@@ -141,8 +128,9 @@ class Summarizer:
     # ── LLM 呼叫 ──
 
     def _call_llm(self, system_prompt: str, user_content: str,
-                  json_schema: Optional[dict] = None) -> str:
-        """呼叫 LLM。
+                  json_schema: Optional[dict] = None,
+                  max_retries: int = 2) -> str:
+        """呼叫 LLM，含連線 retry。
 
         若提供 json_schema，使用 Ollama native /api/chat + format 參數
         做 grammar-based structured output（decode 層級強制 JSON 格式）。
@@ -156,68 +144,62 @@ class Summarizer:
             system_prompt = system_prompt[len('/no_think'):].lstrip('\n')
             user_content = f"/no_think\n{user_content}"
 
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_content},
+        ]
+
         if json_schema:
-            return self._call_llm_native(system_prompt, user_content, json_schema)
-
-        url = f"{self.base_url}/v1/chat/completions"
-        payload = json.dumps({
-            "model": self.model,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_content},
-            ],
-            "temperature": self.temperature,
-            "max_tokens": self.num_predict,
-            "stream": False,
-        }).encode('utf-8')
-
-        req = urllib.request.Request(
-            url,
-            data=payload,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-
-        try:
-            with urllib.request.urlopen(req, timeout=600) as resp:
-                data = json.loads(resp.read().decode('utf-8'))
-            return data['choices'][0]['message']['content']
-        except urllib.error.URLError as e:
-            raise ConnectionError(
-                f"無法連線到 LLM server ({self.base_url}): {e}"
-            ) from e
-
-    def _call_llm_native(self, system_prompt: str, user_content: str,
-                         json_schema: dict) -> str:
-        """透過 Ollama native /api/chat 呼叫，使用 format 參數強制 JSON 輸出。"""
-        url = f"{self.base_url}/api/chat"
-        payload = json.dumps({
-            "model": self.model,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_content},
-            ],
-            "stream": False,
-            "format": json_schema,
-            "think": False,
-            "options": {
+            url = f"{self.base_url}/api/chat"
+            payload = {
+                "model": self.model,
+                "messages": messages,
+                "stream": False,
+                "format": json_schema,
+                "think": False,
+                "options": {
+                    "temperature": self.temperature,
+                    "num_predict": self.num_predict,
+                },
+            }
+            extract = lambda data: data['message']['content']
+        else:
+            url = f"{self.base_url}/v1/chat/completions"
+            payload = {
+                "model": self.model,
+                "messages": messages,
                 "temperature": self.temperature,
-                "num_predict": self.num_predict,
-            },
-        }).encode('utf-8')
+                "max_tokens": self.num_predict,
+                "stream": False,
+            }
+            extract = lambda data: data['choices'][0]['message']['content']
 
-        req = urllib.request.Request(
-            url,
-            data=payload,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
+        return self._http_post(url, payload, extract, max_retries)
 
-        try:
-            with urllib.request.urlopen(req, timeout=600) as resp:
-                data = json.loads(resp.read().decode('utf-8'))
-            return data['message']['content']
-        except urllib.error.URLError as e:
-            raise ConnectionError(
-                f"無法連線到 LLM server ({self.base_url}): {e}"
-            ) from e
+    def _http_post(self, url: str, payload: dict, extract, max_retries: int) -> str:
+        """發送 HTTP POST 並解析回應，含 retry。"""
+        encoded = json.dumps(payload).encode('utf-8')
+        last_error = None
+
+        for attempt in range(max_retries + 1):
+            req = urllib.request.Request(
+                url,
+                data=encoded,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=600) as resp:
+                    data = json.loads(resp.read().decode('utf-8'))
+                return extract(data)
+            except urllib.error.URLError as e:
+                last_error = e
+                if attempt < max_retries:
+                    wait = 3 * (attempt + 1)
+                    logger.warning("LLM 連線失敗 (attempt %d/%d)，%ds 後重試: %s",
+                                   attempt + 1, max_retries + 1, wait, e)
+                    time.sleep(wait)
+
+        raise ConnectionError(
+            f"無法連線到 LLM server ({self.base_url}): {last_error}"
+        ) from last_error

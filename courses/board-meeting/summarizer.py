@@ -17,12 +17,31 @@ _TIMESTAMP_RE = re.compile(r'\[[\d:. -]+\]\s*')
 _AGENDA_RE = re.compile(r'第([一二三四五六七八九十]+|\d+)案')
 _SECTION_RE = re.compile(r'(報告事項|討論事項|承認及討論事項)')
 
-# 中文數字對照（用於「第X案」的 X）
-_CN_NUMS = {
+# 中文數字基本對照
+_CN_DIGITS = {
     '一': 1, '二': 2, '三': 3, '四': 4, '五': 5,
     '六': 6, '七': 7, '八': 8, '九': 9, '十': 10,
-    '十一': 11, '十二': 12, '十三': 13, '十四': 14, '十五': 15,
 }
+
+
+def _cn_to_int(s: str) -> int:
+    """中文數字轉 int：一~九九皆可處理。
+
+    支援格式：一, 十, 十一, 二十, 二十一 等。
+    無法辨識時回傳 0。
+    """
+    if not s:
+        return 0
+    # 單字直接查表
+    if len(s) == 1:
+        return _CN_DIGITS.get(s, 0)
+    # 含「十」的複合數字
+    if '十' in s:
+        parts = s.split('十', 1)
+        tens = _CN_DIGITS.get(parts[0], 1) if parts[0] else 1  # 十→1, 二十→2
+        ones = _CN_DIGITS.get(parts[1], 0) if parts[1] else 0
+        return tens * 10 + ones
+    return 0
 
 # 壹貳參...序號
 _FORMAL_NUMS = ['壹', '貳', '參', '肆', '伍', '陸', '柒', '捌', '玖', '拾']
@@ -56,21 +75,21 @@ _AGENDA_SCHEMA = {
 
 def summarize(text: str, base) -> Optional[str]:
     """入口。回傳摘要字串，或 None 表示無法處理（由 base 走 fallback）。"""
-    agendas = _split_by_agenda(text)
+    lines = text.split('\n')
+    agendas = _split_by_agenda(lines)
     if agendas:
-        agendas = _fill_gaps(agendas, text, base)
-        return _agenda_based_summarize(text, agendas, base)
+        agendas = _fill_gaps(agendas, lines, base)
+        return _agenda_based_summarize(lines, agendas, base)
 
     logger.info("未偵測到議案標記，回退至通用摘要")
     return None
 
 
-def _split_by_agenda(text: str) -> List[Dict]:
+def _split_by_agenda(lines: List[str]) -> List[Dict]:
     """按「第X案」標記切分逐字稿，標記每案屬於報告或討論。
 
     回傳: [{type: "報告"|"討論", index: 1, text: "..."}, ...]
     """
-    lines = text.split('\n')
 
     agenda_positions = []  # [(line_idx, case_num, raw_match)]
     section_changes = []   # [(line_idx, section_type)]
@@ -89,7 +108,7 @@ def _split_by_agenda(text: str) -> List[Dict]:
             if raw_num.isdigit():
                 num = int(raw_num)
             else:
-                num = _CN_NUMS.get(raw_num, 0)
+                num = _cn_to_int(raw_num)
             if num > 0:
                 agenda_positions.append((i, num, match.group(0)))
 
@@ -181,7 +200,7 @@ def _find_case_boundary(lines: List[str], start: int, end: int) -> int:
     return start + int((end - start) * 0.4)
 
 
-def _fill_gaps(agendas: List[Dict], text: str, base) -> List[Dict]:
+def _fill_gaps(agendas: List[Dict], lines: List[str], base) -> List[Dict]:
     """偵測同一 section 內的案號跳號，用 LLM 判斷跳號區間是否為獨立議案。
 
     例如報告事項有第3案和第5案但沒有第4案，取第3案到第5案之間的文字
@@ -189,8 +208,6 @@ def _fill_gaps(agendas: List[Dict], text: str, base) -> List[Dict]:
     """
     if not agendas:
         return agendas
-
-    lines = text.split('\n')
 
     # 收集每個 section 已存在的案號
     existing_indices = {}  # {section_type: set(index)}
@@ -284,17 +301,16 @@ def _fill_gaps(agendas: List[Dict], text: str, base) -> List[Dict]:
     return result
 
 
-def _extract_header_text(text: str, first_agenda_line: int) -> str:
+def _extract_header_text(lines: List[str], first_agenda_line: int) -> str:
     """提取會議開頭（第一案之前）的文字，去掉時間戳。"""
-    lines = text.split('\n')
     clean_lines = [_TIMESTAMP_RE.sub('', l) for l in lines[:first_agenda_line]]
     return '\n'.join(clean_lines)
 
 
-def _agenda_based_summarize(text: str, agendas: List[Dict], base) -> str:
+def _agenda_based_summarize(lines: List[str], agendas: List[Dict], base) -> str:
     """按議案送 LLM 提取結構化資訊，再由程式組裝。"""
     # 1. 提取會議基本資訊
-    header_text = _extract_header_text(text, agendas[0]['line_idx'])
+    header_text = _extract_header_text(lines, agendas[0]['line_idx'])
     header_info = _extract_header(header_text, base)
 
     # 2. 每案獨立送 LLM
@@ -423,54 +439,53 @@ def _assemble_minutes(header: Dict[str, str], agendas: List[Dict]) -> str:
     parts.append(f"伍、主席：{chairman}　　記錄：{recorder}")
     parts.append('')
 
-    # 陸、報告事項（按案號排序）
-    report_agendas = sorted(
-        [a for a in agendas if a['type'] == '報告'], key=lambda a: a['index']
-    )
-    if report_agendas:
-        parts.append('陸、報告事項')
-        for agenda in report_agendas:
+    # 陸起：用遞增 counter 產生序號
+    section_idx = 5  # 壹~伍已用完，下一個從 index 5 開始
+
+    # 報告事項 / 討論事項
+    sections = [
+        ('報告', '報告事項', '結論', '洽悉。'),
+        ('討論', '討論事項', '決議', '照案通過。'),
+    ]
+    for type_key, section_title, verdict_label, verdict_default in sections:
+        section_agendas = sorted(
+            [a for a in agendas if a['type'] == type_key], key=lambda a: a['index']
+        )
+        if not section_agendas:
+            continue
+        parts.append(f'{_FORMAL_NUMS[section_idx]}、{section_title}')
+        section_idx += 1
+        for agenda in section_agendas:
             info = agenda.get('extracted', {})
             parts.append(f"  第{_to_cn_num(agenda['index'])}案")
             parts.append(f"    提案單位：{info.get('提案單位', '待補')}")
             parts.append(f"    案由：{info.get('案由', '待補')}")
             parts.append(f"    說明：{info.get('說明', '待補')}")
-            parts.append(f"    結論：{info.get('結論', '洽悉。')}")
+            parts.append(f"    {verdict_label}：{info.get('結論', verdict_default)}")
             parts.append('')
 
-    # 柒、討論事項（按案號排序）
-    discuss_agendas = sorted(
-        [a for a in agendas if a['type'] == '討論'], key=lambda a: a['index']
-    )
-    discuss_label = '柒' if report_agendas else '陸'
-    if discuss_agendas:
-        parts.append(f'{discuss_label}、討論事項')
-        for agenda in discuss_agendas:
-            info = agenda.get('extracted', {})
-            parts.append(f"  第{_to_cn_num(agenda['index'])}案")
-            parts.append(f"    提案單位：{info.get('提案單位', '待補')}")
-            parts.append(f"    案由：{info.get('案由', '待補')}")
-            parts.append(f"    說明：{info.get('說明', '待補')}")
-            parts.append(f"    決議：{info.get('結論', '照案通過。')}")
-            parts.append('')
+    # 臨時動議
+    parts.append(f'{_FORMAL_NUMS[section_idx]}、臨時動議：無')
+    section_idx += 1
 
-    # 捌、臨時動議
-    motion_label = _FORMAL_NUMS[len([x for x in [report_agendas, discuss_agendas] if x]) + 5]
-    parts.append(f'{motion_label}、臨時動議：無')
-
-    # 玖、散會
-    dismiss_idx = len([x for x in [report_agendas, discuss_agendas] if x]) + 6
-    dismiss_label = _FORMAL_NUMS[dismiss_idx] if dismiss_idx < len(_FORMAL_NUMS) else '玖'
-    parts.append(f'{dismiss_label}、散會')
+    # 散會
+    parts.append(f'{_FORMAL_NUMS[section_idx]}、散會')
 
     return '\n'.join(parts)
 
 
 def _to_cn_num(n: int) -> str:
-    """數字轉中文：1→一, 2→二, ..., 10→十, 11→十一。"""
-    cn = ['', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十']
-    if n <= 10:
+    """數字轉中文：1→一, ..., 10→十, 11→十一, 20→二十, 21→二十一。"""
+    cn = ['', '一', '二', '三', '四', '五', '六', '七', '八', '九']
+    if n <= 0:
+        return str(n)
+    if n <= 9:
         return cn[n]
+    if n == 10:
+        return '十'
     if n <= 19:
         return f"十{cn[n - 10]}"
+    if n <= 99:
+        tens, ones = divmod(n, 10)
+        return f"{cn[tens]}十{cn[ones] if ones else ''}"
     return str(n)

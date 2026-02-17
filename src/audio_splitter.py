@@ -15,14 +15,14 @@ class AudioSplitter:
         self.overlap_duration = self.audio_config.get('overlap_duration', 30)  # 30秒重疊
         self.sample_rate = self.audio_config.get('sample_rate', 16000)
         self.format = self.audio_config.get('format', 'wav')
-        
+
         # 靜音檢測設定
         self.silence_config = self.audio_config.get('silence_detection', {})
         self.silence_enabled = self.silence_config.get('enabled', False)
         self.silence_threshold = self.silence_config.get('threshold', -35)
         self.silence_min_duration = self.silence_config.get('min_duration', 1.5)
         self.silence_search_window = self.silence_config.get('search_window', 120)
-    
+
     def split_audio(self, input_file: str, output_dir: str) -> List[Tuple[str, float, float]]:
         """
         切分音檔並回傳每個區塊的檔案路徑與在原始音檔中的起止時間。
@@ -36,7 +36,7 @@ class AudioSplitter:
 
         # 取得音檔資訊
         duration = self._get_audio_duration(input_file)
-        logger.info(f"音檔總長度: {duration:.2f} 秒")
+        logger.info("音檔總長度: %.2f 秒", duration)
 
         # 計算需要切分的區塊數
         chunks = []
@@ -48,7 +48,7 @@ class AudioSplitter:
         if self.silence_enabled:
             logger.info("正在偵測靜音點...")
             silence_points = self._detect_silence(input_file)
-            logger.info(f"偵測到 {len(silence_points)} 個靜音點")
+            logger.info("偵測到 %d 個靜音點", len(silence_points))
 
         base_name = input_path.stem
 
@@ -61,7 +61,7 @@ class AudioSplitter:
                     target_end_time, silence_points, duration
                 )
                 end_time = optimal_end_time
-                logger.info(f"智能切分：目標 {target_end_time:.1f}s → 最佳 {end_time:.1f}s")
+                logger.info("智能切分：目標 %.1fs → 最佳 %.1fs", target_end_time, end_time)
             else:
                 end_time = min(target_end_time, duration)
 
@@ -78,9 +78,9 @@ class AudioSplitter:
 
             if success:
                 chunks.append((str(output_file), start_time, end_time))
-                logger.info(f"已建立區塊 {chunk_index}: {start_time:.1f}s - {end_time:.1f}s")
+                logger.info("已建立區塊 %d: %.1fs - %.1fs", chunk_index, start_time, end_time)
             else:
-                logger.error(f"切分失敗: 區塊 {chunk_index}")
+                logger.error("切分失敗: 區塊 %d", chunk_index)
                 break
 
             # 如果已經到達音檔結尾，停止切分
@@ -101,26 +101,26 @@ class AudioSplitter:
             start_time = next_start_time
             chunk_index += 1
 
-        logger.info(f"音檔切分完成，共 {len(chunks)} 個區塊")
+        logger.info("音檔切分完成，共 %d 個區塊", len(chunks))
         return chunks
-    
+
     def _get_audio_duration(self, audio_file: str) -> float:
         try:
             cmd = [
-                'ffprobe', 
+                'ffprobe',
                 '-v', 'quiet',
                 '-show_entries', 'format=duration',
                 '-of', 'default=noprint_wrappers=1:nokey=1',
                 audio_file
             ]
-            
+
             result = subprocess.run(cmd, capture_output=True, text=True, check=True)
             return float(result.stdout.strip())
-            
+
         except (subprocess.CalledProcessError, ValueError) as e:
-            logger.error(f"無法取得音檔長度: {e}")
+            logger.error("無法取得音檔長度: %s", e)
             raise
-    
+
     def _extract_chunk(self, input_file: str, output_file: str, start_time: float, duration: float) -> bool:
         try:
             cmd = [
@@ -134,36 +134,36 @@ class AudioSplitter:
                 '-y',  # 覆蓋輸出檔案
                 output_file
             ]
-            
+
             # 靜音模式執行
             result = subprocess.run(
-                cmd, 
-                capture_output=True, 
-                text=True, 
+                cmd,
+                capture_output=True,
+                text=True,
                 check=True
             )
-            
+
             # 檢查輸出檔案是否存在且有內容
             if os.path.exists(output_file) and os.path.getsize(output_file) > 0:
                 return True
             else:
-                logger.error(f"輸出檔案無效: {output_file}")
+                logger.error("輸出檔案無效: %s", output_file)
                 return False
-                
+
         except subprocess.CalledProcessError as e:
-            logger.error(f"FFmpeg 錯誤: {e}")
-            logger.error(f"FFmpeg stderr: {e.stderr}")
+            logger.error("FFmpeg 錯誤: %s", e)
+            logger.error("FFmpeg stderr: %s", e.stderr)
             return False
-    
+
     def cleanup_chunks(self, chunks: List[Tuple[str, float, float]]) -> None:
         for chunk_file, _, _ in chunks:
             try:
                 if os.path.exists(chunk_file):
                     os.remove(chunk_file)
-                    logger.debug(f"已清理暫存檔: {chunk_file}")
+                    logger.debug("已清理暫存檔: %s", chunk_file)
             except OSError as e:
-                logger.warning(f"清理暫存檔失敗 {chunk_file}: {e}")
-    
+                logger.warning("清理暫存檔失敗 %s: %s", chunk_file, e)
+
     def _detect_silence(self, audio_file: str) -> List[float]:
         """
         使用 FFmpeg 偵測音檔中的靜音點
@@ -173,18 +173,19 @@ class AudioSplitter:
             cmd = [
                 'ffmpeg',
                 '-i', audio_file,
-                '-af', f'silencedetect=noise={self.silence_threshold}dB:duration={self.silence_min_duration}',
+                '-af', 'silencedetect=noise=%sdB:duration=%s' % (
+                    self.silence_threshold, self.silence_min_duration),
                 '-f', 'null',
                 '-'
             ]
-            
+
             result = subprocess.run(
-                cmd, 
-                capture_output=True, 
-                text=True, 
+                cmd,
+                capture_output=True,
+                text=True,
                 check=False  # 不拋出異常，因為這個指令總是返回非零
             )
-            
+
             # 解析 stderr 中的靜音偵測結果
             silence_points = []
             for line in result.stderr.split('\n'):
@@ -194,38 +195,40 @@ class AudioSplitter:
                     if match:
                         silence_time = float(match.group(1))
                         silence_points.append(silence_time)
-            
+
             return sorted(silence_points)
-            
+
         except Exception as e:
-            logger.warning(f"靜音偵測失敗，將使用硬切分: {e}")
+            logger.warning("靜音偵測失敗，將使用硬切分: %s", e)
             return []
-    
-    def _find_optimal_split_point(self, target_time: float, silence_points: List[float], 
+
+    def _find_optimal_split_point(self, target_time: float, silence_points: List[float],
                                   total_duration: float) -> float:
         """
         在目標時間附近尋找最佳的靜音切分點
         """
         if not silence_points:
             return min(target_time, total_duration)
-        
+
         # 搜尋窗口：目標時間前後各 search_window 秒
         search_start = max(0, target_time - self.silence_search_window)
         search_end = min(total_duration, target_time + self.silence_search_window)
-        
+
         # 找到搜尋範圍內的靜音點
         candidates = [
-            point for point in silence_points 
+            point for point in silence_points
             if search_start <= point <= search_end
         ]
-        
+
         if not candidates:
             # 沒找到靜音點，使用硬切分
-            logger.debug(f"在 {search_start:.1f}s-{search_end:.1f}s 範圍內未找到靜音點，使用硬切分")
+            logger.debug("在 %.1fs-%.1fs 範圍內未找到靜音點，使用硬切分",
+                         search_start, search_end)
             return min(target_time, total_duration)
-        
+
         # 選擇最接近目標時間的靜音點
         best_point = min(candidates, key=lambda x: abs(x - target_time))
-        
-        logger.debug(f"在 {len(candidates)} 個候選點中選擇 {best_point:.1f}s (距目標 {abs(best_point - target_time):.1f}s)")
+
+        logger.debug("在 %d 個候選點中選擇 %.1fs (距目標 %.1fs)",
+                     len(candidates), best_point, abs(best_point - target_time))
         return best_point

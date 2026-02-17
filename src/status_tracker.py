@@ -21,7 +21,7 @@ class StatusTracker:
         self._status_cache = None
         self._history_buffer = []
         self._ensure_status_file()
-    
+
     def _ensure_status_file(self) -> None:
         if not os.path.exists(self.status_file):
             self._save_status({})
@@ -29,7 +29,7 @@ class StatusTracker:
 
         if not os.path.exists(self.history_file):
             self._save_history([])
-    
+
     def _load_status(self) -> Dict[str, Any]:
         if self._status_cache is not None:
             return self._status_cache
@@ -38,7 +38,7 @@ class StatusTracker:
                 self._status_cache = json.load(f)
                 return self._status_cache
         except (FileNotFoundError, json.JSONDecodeError) as e:
-            logger.warning(f"載入狀態檔案失敗: {e}")
+            logger.warning("載入狀態檔案失敗: %s", e)
             self._status_cache = {}
             return self._status_cache
 
@@ -52,7 +52,7 @@ class StatusTracker:
             with open(self.status_file, 'w', encoding='utf-8') as f:
                 json.dump(self._status_cache, f, ensure_ascii=False, indent=2)
         except Exception as e:
-            logger.error(f"儲存狀態檔案失敗: {e}")
+            logger.error("儲存狀態檔案失敗: %s", e)
 
     def _flush_history(self) -> None:
         if not self._history_buffer:
@@ -66,26 +66,26 @@ class StatusTracker:
         with self._lock:
             self._flush_status()
             self._flush_history()
-    
+
     def _load_history(self) -> list:
         try:
             with open(self.history_file, 'r', encoding='utf-8') as f:
                 return json.load(f)
         except (FileNotFoundError, json.JSONDecodeError) as e:
-            logger.warning(f"載入歷史檔案失敗: {e}")
+            logger.warning("載入歷史檔案失敗: %s", e)
             return []
-    
+
     def _save_history(self, history_data: list) -> None:
         try:
             # 限制歷史記錄數量，保留最近1000筆
             if len(history_data) > 1000:
                 history_data = history_data[-1000:]
-            
+
             with open(self.history_file, 'w', encoding='utf-8') as f:
                 json.dump(history_data, f, ensure_ascii=False, indent=2)
         except Exception as e:
-            logger.error(f"儲存歷史檔案失敗: {e}")
-    
+            logger.error("儲存歷史檔案失敗: %s", e)
+
     def init_task(self, task_id: str, task_info: Dict[str, Any]) -> None:
         with self._lock:
             status_data = self._load_status()
@@ -112,14 +112,14 @@ class StatusTracker:
                 'details': task_info or {}
             })
 
-        logger.debug(f"任務初始化: {task_id}")
-    
+        logger.debug("任務初始化: %s", task_id)
+
     def update_task_status(self, task_id: str, status: str, details: Dict[str, Any] = None) -> None:
         with self._lock:
             status_data = self._load_status()
 
             if task_id not in status_data:
-                logger.warning(f"任務不存在: {task_id}")
+                logger.warning("任務不存在: %s", task_id)
                 return
 
             # 更新狀態
@@ -152,8 +152,8 @@ class StatusTracker:
                 self._flush_status()
                 self._flush_history()
 
-        logger.debug(f"任務狀態更新: {task_id} -> {status}")
-    
+        logger.debug("任務狀態更新: %s -> %s", task_id, status)
+
     def _calculate_progress(self, status: str, details: Dict[str, Any]) -> float:
         if status == 'completed':
             return 100.0
@@ -161,7 +161,7 @@ class StatusTracker:
             return 0.0
         elif status == 'processing':
             stage = details.get('stage', '')
-            
+
             # 根據不同階段估算進度
             stage_progress = {
                 'starting': 5.0,
@@ -170,26 +170,26 @@ class StatusTracker:
                 'combining': 85.0,
                 'post_processing': 95.0
             }
-            
+
             base_progress = stage_progress.get(stage, 10.0)
-            
+
             # 如果是轉錄階段，根據完成的區塊數計算詳細進度
             if stage == 'transcribing':
                 total_chunks = details.get('total_chunks', 1)
                 completed_chunks = details.get('completed_chunks', 0)
-                
+
                 if total_chunks > 0:
                     chunk_progress = (completed_chunks / total_chunks) * 60  # 轉錄階段佔60%
                     base_progress = 10.0 + chunk_progress  # 10%基礎進度 + 區塊進度
-            
+
             return min(base_progress, 99.0)  # 最高99%，完成時才100%
-        
+
         return 0.0
 
     def get_task_status(self, task_id: str) -> Optional[Dict[str, Any]]:
         status_data = self._load_status()
         return status_data.get(task_id)
-    
+
     def get_all_status(self) -> Dict[str, Dict[str, Any]]:
         return self._load_status()
 
@@ -219,13 +219,13 @@ class StatusTracker:
             if tasks_to_remove:
                 self._save_status(status_data)
                 self._flush_status()
-                logger.info(f"清理了 {len(tasks_to_remove)} 個舊任務記錄")
+                logger.info("清理了 %d 個舊任務記錄", len(tasks_to_remove))
 
         return len(tasks_to_remove)
-    
+
     def get_processing_summary(self) -> Dict[str, Any]:
         all_status = self._load_status()
-        
+
         summary = {
             'total_tasks': len(all_status),
             'status_breakdown': {},
@@ -233,12 +233,12 @@ class StatusTracker:
             'recent_completions': [],
             'failed_tasks': []
         }
-        
+
         # 統計各狀態數量
         for task_id, task_data in all_status.items():
             status = task_data.get('status', 'unknown')
             summary['status_breakdown'][status] = summary['status_breakdown'].get(status, 0) + 1
-            
+
             # 收集活動中任務
             if status == 'processing':
                 summary['active_tasks'].append({
@@ -246,7 +246,7 @@ class StatusTracker:
                     'stage': task_data.get('stage'),
                     'progress': task_data.get('progress', 0)
                 })
-            
+
             # 收集失敗任務
             elif status == 'failed':
                 summary['failed_tasks'].append({
@@ -254,14 +254,14 @@ class StatusTracker:
                     'error': task_data.get('details', {}).get('error', 'Unknown error'),
                     'updated_at': task_data.get('updated_at')
                 })
-        
+
         # 收集最近完成的任務
         completed_tasks = [
-            (task_id, task_data) 
-            for task_id, task_data in all_status.items() 
+            (task_id, task_data)
+            for task_id, task_data in all_status.items()
             if task_data.get('status') == 'completed'
         ]
-        
+
         # 按更新時間排序，取最近5個
         completed_tasks.sort(key=lambda x: x[1].get('updated_at', ''), reverse=True)
         summary['recent_completions'] = [
@@ -272,23 +272,23 @@ class StatusTracker:
             }
             for task_id, task_data in completed_tasks[:5]
         ]
-        
+
         return summary
-    
+
     def export_status_report(self, output_file: str = None) -> str:
         if output_file is None:
             timestamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
             output_file = os.path.join(self.status_dir, f'status_report_{timestamp}.json')
-        
+
         report = {
             'generated_at': datetime.datetime.now().isoformat(),
             'summary': self.get_processing_summary(),
             'all_tasks': self.get_all_status(),
             'recent_history': self._load_history()[-100:]  # 最近100筆歷史
         }
-        
+
         with open(output_file, 'w', encoding='utf-8') as f:
             json.dump(report, f, ensure_ascii=False, indent=2)
-        
-        logger.info(f"狀態報告已輸出: {output_file}")
+
+        logger.info("狀態報告已輸出: %s", output_file)
         return output_file
