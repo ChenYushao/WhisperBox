@@ -115,13 +115,21 @@ class WhisperTranscriber:
             logger.info("開始轉錄: %s", audio_file)
 
             # Whisper 轉錄選項
+            hall_thresh = self.whisper_config.get('hallucination_silence_threshold')
             options = {
                 'language': self.language,
                 'task': self.task,
                 'fp16': self.fp16,
                 'verbose': False,
                 'word_timestamps': True,
-                'initial_prompt': self._initial_prompt
+                'initial_prompt': self._initial_prompt,
+                # 解碼參數
+                'beam_size': self.whisper_config.get('beam_size', 5),
+                'patience': self.whisper_config.get('patience', 1.0),
+                'compression_ratio_threshold': self.whisper_config.get('compression_ratio_threshold', 2.4),
+                'logprob_threshold': self.whisper_config.get('logprob_threshold', -1.0),
+                'no_speech_threshold': self.whisper_config.get('no_speech_threshold', 0.6),
+                'hallucination_silence_threshold': hall_thresh,
             }
 
             # 執行轉錄

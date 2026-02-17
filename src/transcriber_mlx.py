@@ -68,6 +68,9 @@ class MLXWhisperTranscriber(WhisperTranscriber):
 
             repo = self._get_model_repo()
 
+            # hallucination_silence_threshold 需要特殊處理：config 無設定時傳 None
+            hall_thresh = self.whisper_config.get('hallucination_silence_threshold')
+
             result = mlx_whisper.transcribe(
                 audio_file,
                 path_or_hf_repo=repo,
@@ -76,6 +79,11 @@ class MLXWhisperTranscriber(WhisperTranscriber):
                 word_timestamps=True,
                 fp16=self.fp16,
                 verbose=False,
+                # mlx-whisper 不支援 beam search，只傳 threshold 參數
+                compression_ratio_threshold=self.whisper_config.get('compression_ratio_threshold', 2.4),
+                logprob_threshold=self.whisper_config.get('logprob_threshold', -1.0),
+                no_speech_threshold=self.whisper_config.get('no_speech_threshold', 0.6),
+                hallucination_silence_threshold=hall_thresh,
             )
 
             # mlx-whisper 回傳格式跟 openai-whisper 一致，直接調整時間戳
@@ -83,7 +91,7 @@ class MLXWhisperTranscriber(WhisperTranscriber):
 
             # 釋放 Metal cache，防止 word_timestamps 造成記憶體持續成長
             import mlx.core as mx
-            mx.metal.clear_cache()
+            mx.clear_cache()
 
             logger.info("轉錄完成 (mlx-whisper): %s", audio_file)
             return adjusted_result

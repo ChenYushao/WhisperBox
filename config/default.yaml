@@ -7,6 +7,16 @@ whisper:
   fp16: true
   device: "auto"  # auto, cpu, cuda, mps
 
+  # 解碼參數（通用）
+  compression_ratio_threshold: 1.8      # 偵測重複/幻覺，比預設 2.4 嚴格，重複段落會重試
+  logprob_threshold: -1.0               # 中文 logprob 天生偏低，調嚴會誤丟正確段落
+  no_speech_threshold: 0.4              # 無語音偵測，比預設 0.6 嚴格
+  hallucination_silence_threshold: 3.0   # 靜音超過 3 秒產生的文字直接丟棄
+
+  # openai-whisper 專用（mlx-whisper 不支援 beam search）
+  beam_size: 5              # 束搜尋寬度，越大越準但越慢
+  patience: 1.0             # beam search 耐心係數，防止過早停止
+
 audio:
   chunk_duration: 1800  # 30分鐘 (秒)
   overlap_duration: 30   # 重疊時間 (秒)
