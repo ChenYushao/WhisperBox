@@ -1225,6 +1225,7 @@ name = "whisperbox"
 version = "1.0.0"
 source = { editable = "." }
 dependencies = [
+    { name = "mlx-whisper" },
     { name = "openai-whisper" },
     { name = "opencc-python-reimplemented" },
     { name = "pypinyin" },
@@ -1232,18 +1233,12 @@ dependencies = [
     { name = "torch" },
 ]
 
-[package.optional-dependencies]
-mlx = [
-    { name = "mlx-whisper" },
-]
-
 [package.metadata]
 requires-dist = [
-    { name = "mlx-whisper", marker = "extra == 'mlx'", specifier = ">=0.4.0" },
+    { name = "mlx-whisper", specifier = ">=0.4.0" },
     { name = "openai-whisper", specifier = ">=20231117" },
     { name = "opencc-python-reimplemented", specifier = ">=0.1.7" },
     { name = "pypinyin", specifier = ">=0.50.0" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "torch", specifier = ">=2.0.0" },
 ]
-provides-extras = ["mlx"]

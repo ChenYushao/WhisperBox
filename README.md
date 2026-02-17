@@ -30,9 +30,6 @@ ollama pull qwen3:14b
 ```bash
 cd WhisperBox
 uv sync
-
-# Apple Silicon 使用 mlx-whisper 加速（選用）
-uv sync --extra mlx
 ```
 
 ## 快速開始
