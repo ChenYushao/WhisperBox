@@ -5,6 +5,7 @@
 可透過 base._call_llm()、base._parse_key_value() 使用通用能力。
 Prompt 已在 base.__init__ 階段載入，直接讀 base.agenda_prompt / base.header_prompt。
 """
+import json
 import logging
 import re
 from typing import Dict, List, Optional
@@ -20,6 +21,32 @@ _CN_NUMS = {
 
 # 壹貳參...序號
 _FORMAL_NUMS = ['壹', '貳', '參', '肆', '伍', '陸', '柒', '捌', '玖', '拾']
+
+# Ollama structured output JSON schemas
+_HEADER_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "會議名稱": {"type": "string"},
+        "時間": {"type": "string"},
+        "地點": {"type": "string"},
+        "出席人員": {"type": "string"},
+        "列席人員": {"type": "string"},
+        "主席": {"type": "string"},
+        "記錄": {"type": "string"},
+    },
+    "required": ["會議名稱", "時間", "地點", "出席人員", "列席人員", "主席", "記錄"],
+}
+
+_AGENDA_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "提案單位": {"type": "string"},
+        "案由": {"type": "string"},
+        "說明": {"type": "string"},
+        "結論": {"type": "string"},
+    },
+    "required": ["提案單位", "案由", "說明", "結論"],
+}
 
 
 def summarize(text: str, base) -> Optional[str]:
@@ -144,7 +171,7 @@ def _agenda_based_summarize(text: str, agendas: List[Dict], base) -> str:
 
 
 def _extract_header(header_text: str, base) -> Dict[str, str]:
-    """送 LLM 提取會議基本資訊，解析失敗時 retry 一次。"""
+    """送 LLM 提取會議基本資訊，使用 structured output 強制 JSON 格式。"""
     if not header_text.strip():
         return {}
 
@@ -161,30 +188,18 @@ def _extract_header(header_text: str, base) -> Dict[str, str]:
             "記錄：○○○"
         )
 
-    result = base._call_llm(prompt, header_text)
-    parsed = base._parse_key_value(result)
-
-    required_keys = {'時間', '地點', '出席人員'}
-    if not parsed or not required_keys.issubset(parsed.keys()):
-        logger.warning("Header 解析失敗，retry 一次（原始回傳: %s）", result[:200])
-        clean_prompt = prompt[len('/no_think'):].lstrip('\n') if prompt.startswith('/no_think') else prompt
-        retry_prompt = (
-            "/no_think\n"
-            "請嚴格按格式輸出，只輸出七行，每行格式為「欄位名：內容」，"
-            "不要加任何 markdown 或額外文字。\n\n" + clean_prompt
-        )
-        result = base._call_llm(retry_prompt, header_text)
-        retry_parsed = base._parse_key_value(result)
-        # 合併兩次結果，retry 優先覆蓋
-        parsed = {**parsed, **retry_parsed}
-        if not required_keys.issubset(parsed.keys()):
-            logger.warning("Header retry 仍失敗，維持待補")
+    result = base._call_llm(prompt, header_text, json_schema=_HEADER_SCHEMA)
+    try:
+        parsed = json.loads(result)
+    except json.JSONDecodeError:
+        logger.warning("Header JSON 解析失敗，fallback 到 KV 解析: %s", result[:200])
+        parsed = base._parse_key_value(result)
 
     return parsed
 
 
 def _extract_agenda_info(agenda: Dict, base) -> Dict[str, str]:
-    """送 LLM 提取單一議案的結構化資訊，解析失敗時 retry + fallback。"""
+    """送 LLM 提取單一議案的結構化資訊，使用 structured output 強制 JSON 格式。"""
     label = f"{agenda['type']}事項 第{agenda['index']}案"
     text_len = len(agenda.get('text', ''))
     logger.info("議案 %s 逐字稿字數: %d", label, text_len)
@@ -204,42 +219,22 @@ def _extract_agenda_info(agenda: Dict, base) -> Dict[str, str]:
         )
 
     context = f"這是{agenda['type']}事項的第{agenda['index']}案。\n\n{agenda['text']}"
-    first_result = base._call_llm(prompt, context)
-    parsed = base._parse_key_value(first_result)
+    result = base._call_llm(prompt, context, json_schema=_AGENDA_SCHEMA)
 
-    required_keys = {'提案單位', '案由', '說明'}
-    if not parsed or not required_keys.issubset(parsed.keys()):
-        logger.warning("議案 %s 解析失敗，retry 一次（原始回傳: %s）", label, first_result[:200])
-        clean_prompt = prompt[len('/no_think'):].lstrip('\n') if prompt.startswith('/no_think') else prompt
-        retry_prompt = (
-            "/no_think\n"
-            "請嚴格按格式輸出，只輸出四行，每行格式為「欄位名：內容」，"
-            "不要加任何 markdown 或額外文字。\n\n" + clean_prompt
-        )
-        retry_result = base._call_llm(retry_prompt, context)
-        retry_parsed = base._parse_key_value(retry_result)
-        # 合併兩次結果，retry 優先覆蓋
-        parsed = {**parsed, **retry_parsed}
+    try:
+        parsed = json.loads(result)
+    except json.JSONDecodeError:
+        logger.warning("議案 %s JSON 解析失敗，fallback 到 KV 解析: %s", label, result[:200])
+        parsed = base._parse_key_value(result)
 
-        if not required_keys.issubset(parsed.keys()):
-            logger.warning(
-                "議案 %s retry 仍失敗，將 LLM 原始回傳塞入說明欄位", label
-            )
-            # 優先用首次回傳（通常內容更完整），清理 markdown 符號
-            raw = first_result if first_result.strip() else retry_result
-            cleaned = re.sub(r'^#{1,6}\s+', '', raw, flags=re.MULTILINE)
-            cleaned = re.sub(r'\*{1,2}(.+?)\*{1,2}', r'\1', cleaned)
-            cleaned = re.sub(r'`{1,3}', '', cleaned)
-            cleaned = re.sub(r'^-{3,}$', '', cleaned, flags=re.MULTILINE)
-            cleaned = cleaned.strip()
-            fallback = {
-                '提案單位': '待補（需人工檢查）',
-                '案由': '待補（需人工檢查）',
-                '說明': cleaned if cleaned else '待補（需人工檢查）',
-                '結論': '洽悉。' if agenda['type'] == '報告' else '照案通過。',
-            }
-            # 保留已正確解析的欄位，僅缺失欄位用 fallback 填補
-            parsed = {**fallback, **{k: v for k, v in parsed.items() if v}}
+    # 確保必要欄位存在
+    required_keys = {'提案單位', '案由', '說明', '結論'}
+    for key in required_keys:
+        if key not in parsed or not parsed[key]:
+            if key == '結論':
+                parsed[key] = '洽悉。' if agenda['type'] == '報告' else '照案通過。'
+            else:
+                parsed[key] = '待補（需人工檢查）'
 
     return parsed
 
@@ -277,7 +272,7 @@ def _assemble_minutes(header: Dict[str, str], agendas: List[Dict]) -> str:
             parts.append(f"    提案單位：{info.get('提案單位', '待補')}")
             parts.append(f"    案由：{info.get('案由', '待補')}")
             parts.append(f"    說明：{info.get('說明', '待補')}")
-            parts.append(f"    結論：{info.get('結論', info.get('決議', '洽悉。'))}")
+            parts.append(f"    結論：{info.get('結論', '洽悉。')}")
             parts.append('')
 
     # 柒、討論事項（按案號排序）
@@ -293,7 +288,7 @@ def _assemble_minutes(header: Dict[str, str], agendas: List[Dict]) -> str:
             parts.append(f"    提案單位：{info.get('提案單位', '待補')}")
             parts.append(f"    案由：{info.get('案由', '待補')}")
             parts.append(f"    說明：{info.get('說明', '待補')}")
-            parts.append(f"    決議：{info.get('決議', info.get('結論', '照案通過。'))}")
+            parts.append(f"    決議：{info.get('結論', '照案通過。')}")
             parts.append('')
 
     # 捌、臨時動議

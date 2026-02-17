@@ -140,8 +140,13 @@ class Summarizer:
 
     # ── LLM 呼叫 ──
 
-    def _call_llm(self, system_prompt: str, user_content: str) -> str:
-        """透過 OpenAI-compatible API 呼叫 LLM。
+    def _call_llm(self, system_prompt: str, user_content: str,
+                  json_schema: Optional[dict] = None) -> str:
+        """呼叫 LLM。
+
+        若提供 json_schema，使用 Ollama native /api/chat + format 參數
+        做 grammar-based structured output（decode 層級強制 JSON 格式）。
+        否則走 OpenAI-compatible /v1/chat/completions。
 
         若 system_prompt 以 /no_think 開頭，會將其移至 user_content 前面
         （qwen3 只在 user message 識別 /no_think）。
@@ -150,6 +155,9 @@ class Summarizer:
         if system_prompt.startswith('/no_think'):
             system_prompt = system_prompt[len('/no_think'):].lstrip('\n')
             user_content = f"/no_think\n{user_content}"
+
+        if json_schema:
+            return self._call_llm_native(system_prompt, user_content, json_schema)
 
         url = f"{self.base_url}/v1/chat/completions"
         payload = json.dumps({
@@ -174,6 +182,40 @@ class Summarizer:
             with urllib.request.urlopen(req, timeout=600) as resp:
                 data = json.loads(resp.read().decode('utf-8'))
             return data['choices'][0]['message']['content']
+        except urllib.error.URLError as e:
+            raise ConnectionError(
+                f"無法連線到 LLM server ({self.base_url}): {e}"
+            ) from e
+
+    def _call_llm_native(self, system_prompt: str, user_content: str,
+                         json_schema: dict) -> str:
+        """透過 Ollama native /api/chat 呼叫，使用 format 參數強制 JSON 輸出。"""
+        url = f"{self.base_url}/api/chat"
+        payload = json.dumps({
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_content},
+            ],
+            "stream": False,
+            "format": json_schema,
+            "options": {
+                "temperature": self.temperature,
+                "num_predict": self.num_predict,
+            },
+        }).encode('utf-8')
+
+        req = urllib.request.Request(
+            url,
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+
+        try:
+            with urllib.request.urlopen(req, timeout=600) as resp:
+                data = json.loads(resp.read().decode('utf-8'))
+            return data['message']['content']
         except urllib.error.URLError as e:
             raise ConnectionError(
                 f"無法連線到 LLM server ({self.base_url}): {e}"
