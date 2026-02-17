@@ -53,6 +53,7 @@ def summarize(text: str, base) -> Optional[str]:
     """入口。回傳摘要字串，或 None 表示無法處理（由 base 走 fallback）。"""
     agendas = _split_by_agenda(text)
     if agendas:
+        agendas = _fill_gaps(agendas, text, base)
         return _agenda_based_summarize(text, agendas, base)
 
     logger.info("未偵測到議案標記，回退至通用摘要")
@@ -144,6 +145,149 @@ def _split_by_agenda(text: str) -> List[Dict]:
         sum(1 for a in agendas if a['type'] == '討論'),
     )
     return agendas
+
+
+# LLM 判斷跳號區間是否為獨立議案
+_GAP_CHECK_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "is_new_agenda": {"type": "boolean"},
+        "reason": {"type": "string"},
+    },
+    "required": ["is_new_agenda", "reason"],
+}
+
+_GAP_CHECK_PROMPT = (
+    "你是董事會議事錄分析助手。以下是董事會會議逐字稿的一段文字。\n"
+    "這段文字出現在兩個已知議案之間，可能是漏標的獨立議案。\n\n"
+    "【判斷標準】只要符合以下任一條件，就應判定為獨立議案（is_new_agenda: true）：\n"
+    "- 有新的報告主題（如：委外作業審視、資安報告、法遵報告等）\n"
+    "- 有新的提案單位進行報告或說明\n"
+    "- 討論的內容主題與前一案明顯不同\n\n"
+    "只有在內容確實是前一案的問答、補充說明、同一主題的延續討論時，才判定為 false。\n\n"
+    "回答 is_new_agenda: true/false，reason 簡述理由。"
+)
+
+
+def _find_case_boundary(lines: List[str], start: int, end: int,
+                        timestamp_re: re.Pattern) -> int:
+    """在 start..end 之間找到前案結束的位置，回傳後段的起始行號。
+
+    搜尋「以上報告」等結束標記（必須是獨立短句，非案由中的片段），
+    從後往前找最後一個匹配，確保切到正確的邊界。
+    """
+    # 結束標記必須是短行（去時間戳後 ≤ 10 字），避免匹配到案由或說明段落
+    boundary_patterns = re.compile(r'以上報告|以上說明|報告完畢')
+    last_boundary = -1
+    for i in range(start, end):
+        clean = timestamp_re.sub('', lines[i]).strip()
+        if len(clean) <= 10 and boundary_patterns.search(clean):
+            last_boundary = i
+
+    if last_boundary >= 0:
+        # 跳過結束標記後的幾行（主席確認「好」「沒有」等）
+        return min(last_boundary + 5, end)
+
+    # 找不到明確結束標記，取後 60%
+    return start + int((end - start) * 0.4)
+
+
+def _fill_gaps(agendas: List[Dict], text: str, base) -> List[Dict]:
+    """偵測同一 section 內的案號跳號，用 LLM 判斷跳號區間是否為獨立議案。
+
+    例如報告事項有第3案和第5案但沒有第4案，取第3案到第5案之間的文字
+    送 LLM 判斷，若為獨立議案則插入。
+    """
+    if not agendas:
+        return agendas
+
+    timestamp_re = re.compile(r'\[[\d:. -]+\]\s*')
+    lines = text.split('\n')
+
+    # 收集每個 section 已存在的案號
+    existing_indices = {}  # {section_type: set(index)}
+    for a in agendas:
+        existing_indices.setdefault(a['type'], set()).add(a['index'])
+
+    # 按 section 分組，偵測跳號（只補整個 section 中確實不存在的案號）
+    gaps = []
+    for i in range(len(agendas) - 1):
+        curr = agendas[i]
+        nxt = agendas[i + 1]
+        if curr['type'] != nxt['type']:
+            continue
+        if nxt['index'] - curr['index'] <= 1:
+            continue
+        section_existing = existing_indices.get(curr['type'], set())
+        gap_start = curr['line_idx']
+        gap_end = nxt['line_idx']
+        # 嘗試找到 curr 案結束的位置，只送後半段給 LLM
+        # 搜尋「以上報告」等結束標記，從該處之後開始取
+        trimmed_start = _find_case_boundary(lines, gap_start, gap_end, timestamp_re)
+        gap_lines = [timestamp_re.sub('', l) for l in lines[trimmed_start:gap_end]]
+        gap_text = '\n'.join(gap_lines)
+        for missing_idx in range(curr['index'] + 1, nxt['index']):
+            if missing_idx in section_existing:
+                continue  # 案號在 section 其他位置已存在，不需補
+            gaps.append({
+                'after_pos': i,
+                'type': curr['type'],
+                'index': missing_idx,
+                'gap_text': gap_text,
+                'gap_start': trimmed_start,
+                'gap_end': gap_end,
+            })
+
+    if not gaps:
+        return agendas
+
+    logger.info("偵測到 %d 個案號跳號，送 LLM 判斷", len(gaps))
+
+    inserts = []  # (insert_after_pos, new_agenda_dict)
+    for gap in gaps:
+        label = f"{gap['type']}事項 第{gap['index']}案"
+        # 取前案開頭幾行作為主題參考，幫助 LLM 判斷是否為延續討論
+        prev_agenda = agendas[gap['after_pos']]
+        prev_first_lines = prev_agenda.get('text', '')[:200]
+        context = (
+            f"前一案（第{gap['index']-1}案）的開頭：\n{prev_first_lines}\n\n"
+            f"---\n以下文字出現在第{gap['index']-1}案和第{gap['index']+1}案之間，"
+            f"請判斷是否為獨立議案：\n\n{gap['gap_text'][:8000]}"
+        )
+        try:
+            result = base._call_llm(
+                _GAP_CHECK_PROMPT, context, json_schema=_GAP_CHECK_SCHEMA
+            )
+            parsed = json.loads(result)
+        except (json.JSONDecodeError, ConnectionError) as e:
+            logger.warning("跳號 %s LLM 判斷失敗: %s", label, e)
+            continue
+
+        if parsed.get('is_new_agenda'):
+            logger.info("跳號 %s 確認為獨立議案: %s", label, parsed.get('reason', ''))
+            inserts.append((gap['after_pos'], {
+                'line_idx': gap['gap_start'],
+                'type': gap['type'],
+                'index': gap['index'],
+                'text': gap['gap_text'],
+            }))
+        else:
+            logger.info("跳號 %s 非獨立議案，跳過: %s", label, parsed.get('reason', ''))
+
+    if not inserts:
+        return agendas
+
+    # 從後往前插入，避免 index 偏移
+    result = list(agendas)
+    for pos, item in sorted(inserts, key=lambda x: x[0], reverse=True):
+        result.insert(pos + 1, item)
+
+    logger.info(
+        "跳號補齊後: 報告 %d 案, 討論 %d 案",
+        sum(1 for a in result if a['type'] == '報告'),
+        sum(1 for a in result if a['type'] == '討論'),
+    )
+    return result
 
 
 def _extract_header_text(text: str, first_agenda_line: int) -> str:
