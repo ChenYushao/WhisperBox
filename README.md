@@ -1,186 +1,196 @@
 # WhisperBox
 
-專為課程音檔轉錄設計的中文語音轉文字處理工具。針對教育內容進行優化，特別是紫微斗數等專業課程，具備術語校正和後處理功能。
+專為課程音檔轉錄設計的中文語音轉文字處理工具。支援 Whisper 轉錄、OpenCC 簡轉繁後處理、術語校正，以及 Ollama LLM 摘要。
 
-## 主要功能
+## 功能特色
 
-- 🎯 **智能音檔切分**：基於靜音檢測的智能切分，避免切斷句子
-- 🧠 **高精度轉錄**：使用 OpenAI Whisper Large-v3 模型，專為中文優化
-- 📝 **術語校正**：內建專業術語庫，自動校正常見轉錄錯誤
-- ⚡ **並行處理**：支援多檔案並行轉錄，提升處理效率
-- 📊 **狀態追蹤**：完整的任務狀態管理和進度監控
-- 🔧 **多格式輸出**：支援 TXT、JSON、SRT、VTT 等格式
+- **語音轉錄** — 支援 OpenAI Whisper 及 mlx-whisper（Apple Silicon 加速），長音檔自動切分（30 分鐘區塊 + 靜音檢測）
+- **後處理** — OpenCC 簡轉繁（t2s → s2tw 兩步法）、課程專屬術語校正、同音字錯誤修復
+- **LLM 摘要** — 透過 Ollama（OpenAI-compatible API）對逐字稿進行 Map-Reduce 摘要
+- **課程專屬擴展** — 每個課程可自訂 prompt、keywords.json、甚至自訂 `post_processing.py` / `summarizer.py`
+- **狀態追蹤** — 完整的任務狀態管理，支援失敗任務恢復
 
-## 快速開始
+## 環境需求
 
-### 環境需求
+- [uv](https://docs.astral.sh/uv/) — Python 專案管理工具
+- [FFmpeg](https://ffmpeg.org/) — 音檔處理
+- [Ollama](https://ollama.com/)（選用）— LLM 摘要功能需要
 
-- **uv**：現代 Python 專案管理工具
-- **FFmpeg**：音檔處理系統依賴
-- **Python 3.8+**：由 uv 自動管理
-
-### 安裝步驟
-
-1. **安裝系統依賴**
 ```bash
 # macOS
 brew install uv ffmpeg
 
-# Ubuntu/Debian
-sudo apt install ffmpeg
-curl -LsSf https://astral.sh/uv/install.sh | sh
+# Ollama（摘要功能需要）
+brew install ollama
+ollama pull qwen3:14b
 ```
 
-2. **初始化專案**
+## 安裝
+
 ```bash
 cd WhisperBox
-uv sync  # 自動安裝所有依賴
+uv sync
+
+# Apple Silicon 使用 mlx-whisper 加速（選用）
+uv sync --extra mlx
 ```
 
-### 基本使用
+## 快速開始
 
-1. **準備音檔**
 ```bash
+# 1. 準備課程目錄，將音檔放入 input/
 mkdir -p courses/my-course/input
-# 將音檔放入 courses/my-course/input/ 目錄
-```
+cp *.mp3 courses/my-course/input/
 
-2. **開始轉錄**
-```bash
-# 基本轉錄
+# 2. 轉錄（預設會執行後處理）
 uv run python -m src.main process my-course
 
-# 包含後處理和術語校正
-uv run python -m src.main process my-course --post-process
+# 3. 單獨對已轉錄結果執行後處理
+uv run python -m src.main post-process my-course
+
+# 4. 對轉錄結果生成 LLM 摘要
+uv run python -m src.main summarize my-course
 ```
 
-3. **查看狀態**
+## CLI 指令參考
+
+### `process` — 轉錄音檔
+
 ```bash
-uv run python -m src.main status
+uv run python -m src.main process <課程名稱> [options]
 ```
 
-## 主要指令
+| Flag | 說明 |
+|------|------|
+| `--no-post-process` | 跳過後處理（術語校正等） |
+| `--resume` | 恢復失敗的任務 |
+| `--force` | 強制重新轉錄（刪除已存在的輸出檔案） |
+| `--files FILE [FILE ...]` | 只處理指定的音檔（檔名，不需完整路徑） |
 
-### 處理指令
+課程設定 `summarize: true` 時，轉錄完成後會自動執行 LLM 摘要。
+
+### `post-process` — 單獨執行後處理
+
 ```bash
-# 基本音檔處理
-uv run python -m src.main process <課程名稱>
-
-# 包含後處理（推薦）
-uv run python -m src.main process <課程名稱> --post-process
-
-# 恢復失敗的任務
-uv run python -m src.main process <課程名稱> --resume
-
-# 處理並生成摘要
-uv run python -m src.main process <課程名稱> --post-process --generate-summary
+uv run python -m src.main post-process <課程名稱> [--files FILE ...]
 ```
 
-### 狀態管理
+讀取 `output/raw/*.json`，執行 OpenCC 簡轉繁 + 術語校正，輸出到 `output/processed/`。
+
+### `summarize` — 生成 LLM 摘要
+
 ```bash
-# 查看整體狀態
-uv run python -m src.main status
+uv run python -m src.main summarize <課程名稱> [--files FILE ...]
+```
 
-# 查看特定任務
-uv run python -m src.main status --task-id <任務ID>
+合併轉錄結果為逐字稿（`output/transcript/`），再透過 Ollama 生成摘要（`output/summary/`）。
 
-# 列出可用課程
+### `status` — 查看處理狀態
+
+```bash
+uv run python -m src.main status [--task-id <任務ID>]
+```
+
+### `list-courses` — 列出所有課程
+
+```bash
 uv run python -m src.main list-courses
-
-# 清理舊記錄
-uv run python -m src.main cleanup --days 7
 ```
 
-## 專案結構
+### `cleanup` — 清理舊任務記錄
 
-```
-WhisperBox/
-├── src/                    # 核心程式碼
-│   ├── main.py            # CLI 入口點
-│   ├── transcriber.py     # Whisper 轉錄邏輯
-│   ├── audio_splitter.py  # 智能音檔切分
-│   ├── post_processor.py  # 後處理和術語校正
-│   └── config.py          # 配置管理
-├── config/                 # 配置檔案
-│   └── default.yaml       # 主要配置
-├── courses/               # 課程目錄
-│   └── <課程名稱>/
-│       ├── input/         # 原始音檔
-│       ├── output/        # 轉錄結果
-│       ├── keywords/      # 專業術語庫
-│       └── status/        # 任務狀態
-└── pyproject.toml         # 專案配置和依賴
-```
-
-## 配置優化
-
-### 硬體優化（M4 Pro 示例）
-```yaml
-# config/default.yaml
-processing:
-  max_concurrent: 1        # 保守使用資源
-  
-whisper:
-  device: "mps"            # Apple Silicon GPU 加速
-  
-audio:
-  silence_detection:
-    enabled: true          # 智能靜音切分
-    threshold: -35         # 靜音閾值 (dB)
-    search_window: 120     # 搜索窗口 (秒)
-```
-
-### 專業術語庫
-在 `courses/<課程名稱>/keywords/keywords.txt` 中定義專業術語：
-```
-# 紫微斗數術語
-紫微星
-天機星
-太陽星
-命宮
-財帛宮
-```
-
-## 輸出格式
-
-- **TXT**：純文字格式，適合閱讀和編輯
-- **JSON**：完整轉錄資訊，包含時間戳和片段
-- **SRT**：字幕格式，適合影片
-- **VTT**：Web 字幕格式
-
-## 效能建議
-
-- 🖥️ **使用 GPU**：Apple Silicon (MPS) 或 NVIDIA (CUDA) 可大幅提升速度
-- 🧠 **記憶體管理**：適當設定並行數量避免記憶體不足
-- 🧹 **定期清理**：使用 cleanup 指令清理舊任務記錄
-- 🎯 **模型選擇**：根據精度需求選擇 Whisper 模型版本
-
-## 故障排除
-
-### 常見問題
-
-1. **音檔格式不支援**
-   - 確認 FFmpeg 正確安裝
-   - 檢查音檔格式是否為常見格式（MP3、WAV、M4A）
-
-2. **GPU 不可用**
-   - macOS：確認系統版本支援 MPS
-   - Linux：檢查 CUDA 安裝和版本
-
-3. **記憶體不足**
-   - 降低 `max_concurrent` 設定值
-   - 考慮使用較小的 Whisper 模型
-
-### 日誌查看
 ```bash
-# 查看詳細日誌
-tail -f logs/whisperbox.log
+uv run python -m src.main cleanup [--days 7]
 ```
 
-## 貢獻指南
+### `export` — 輸出狀態報告
 
-歡迎提交 Issue 和 Pull Request 來改善這個專案。
+```bash
+uv run python -m src.main export [--output <檔案路徑>]
+```
 
-## 授權
+## 課程目錄結構
 
-本專案採用 MIT 授權條款。
+```
+courses/<課程名稱>/
+├── input/                          # 原始音檔（支援子目錄分 session）
+│   └── <session>/                  # 子目錄內的檔案視為同一 session
+├── temp/                           # 音檔切分暫存
+├── output/
+│   ├── raw/                        # Whisper 原始轉錄結果 (.txt, .json)
+│   │   └── chunks/                 # 切分區塊的個別轉錄
+│   ├── processed/                  # 後處理結果（簡轉繁 + 術語校正）
+│   ├── transcript/                 # 合併逐字稿（摘要用）
+│   ├── summary/                    # LLM 摘要結果
+│   └── statistics/                 # 術語使用統計
+├── keywords.json                   # 術語庫（同音字校正規則）
+├── prompt-whisper.txt              # Whisper initial_prompt（選用）
+├── prompt-summarize.txt            # LLM 摘要 prompt（選用）
+├── prompt-summarize-header.txt     # LLM 摘要 header prompt（選用）
+├── post_processing.py              # 自訂後處理邏輯（選用）
+└── summarizer.py                   # 自訂摘要邏輯（選用）
+```
+
+## 設定
+
+主要設定檔：`config/default.yaml`
+
+```yaml
+whisper:
+  backend: "openai-whisper"  # "openai-whisper" 或 "mlx-whisper"（Apple Silicon）
+  model: "large-v3"
+  language: "zh"
+  device: "auto"             # auto / cpu / cuda / mps
+
+audio:
+  chunk_duration: 1800    # 切分區塊長度（秒）
+  overlap_duration: 30    # 區塊重疊時間（秒）
+  silence_detection:
+    enabled: true         # 啟用靜音檢測，在靜音點切分
+    threshold: -35        # 靜音閾值 (dB)
+    search_window: 120    # 在目標時間前後搜尋靜音的範圍（秒）
+
+processing:
+  max_concurrent: 1       # 同時處理的檔案數
+  cpu_threads: 1          # CPU 線程數（"auto" 使用系統核心數的一半）
+
+llm:
+  model: "qwen3:14b"
+  base_url: "http://localhost:11434"  # Ollama 或任何 OpenAI-compatible server
+  chunk_size: 2000                    # Map 分段字數
+  temperature: 0.3
+
+courses:
+  my-course:
+    post_process: true               # 是否執行後處理（預設 true）
+    terminology_correction: true     # 是否執行術語校正
+    summarize: true                  # process 完成後自動摘要
+```
+
+### 課程專屬設定
+
+每個課程可在其目錄下放置以下檔案來自訂行為：
+
+- **`keywords.json`** — 術語校正規則，格式為 `{ "common_mistakes": { "正確詞": ["錯誤變體1", "錯誤變體2"] } }`
+- **`prompt-whisper.txt`** — 作為 Whisper 的 `initial_prompt`，引導轉錄時的用詞
+- **`prompt-summarize.txt`** / **`prompt-summarize-header.txt`** — 自訂 LLM 摘要的 prompt
+- **`post_processing.py`** — 自訂後處理邏輯，由 `course_loader` 動態載入
+- **`summarizer.py`** — 自訂摘要邏輯，由 `course_loader` 動態載入
+
+## 新增課程
+
+1. 建立課程目錄，將音檔放入 `input/`：
+   ```bash
+   mkdir -p courses/new-course/input
+   ```
+
+2. （選用）建立 `keywords.json` 定義術語校正規則
+
+3. （選用）建立 `prompt-whisper.txt` 引導 Whisper 轉錄
+
+4. 在 `config/default.yaml` 的 `courses` 區塊加入課程設定
+
+5. 執行轉錄：
+   ```bash
+   uv run python -m src.main process new-course
+   ```

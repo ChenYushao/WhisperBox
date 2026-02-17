@@ -81,6 +81,10 @@ class MLXWhisperTranscriber(WhisperTranscriber):
             # mlx-whisper 回傳格式跟 openai-whisper 一致，直接調整時間戳
             adjusted_result = self._adjust_timestamps(result, start_time)
 
+            # 釋放 Metal cache，防止 word_timestamps 造成記憶體持續成長
+            import mlx.core as mx
+            mx.metal.clear_cache()
+
             logger.info("轉錄完成 (mlx-whisper): %s", audio_file)
             return adjusted_result
 
