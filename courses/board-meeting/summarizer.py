@@ -12,6 +12,9 @@ from typing import Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
+# 時間戳 pattern（例如 [00:01:23 - 00:02:34]）
+_TIMESTAMP_RE = re.compile(r'\[[\d:. -]+\]\s*')
+
 # 中文數字對照（用於「第X案」的 X）
 _CN_NUMS = {
     '一': 1, '二': 2, '三': 3, '四': 4, '五': 5,
@@ -68,7 +71,7 @@ def _split_by_agenda(text: str) -> List[Dict]:
     lines = text.split('\n')
 
     # 時間戳 pattern（例如 [00:01:23 - 00:02:34]）
-    timestamp_re = re.compile(r'\[[\d:. -]+\]\s*')
+    timestamp_re = _TIMESTAMP_RE
 
     # 找出所有「第X案」的位置
     # 支援：第一案、第二案...第十案、第6案、第7案
@@ -169,24 +172,20 @@ _GAP_CHECK_PROMPT = (
 )
 
 
-def _find_case_boundary(lines: List[str], start: int, end: int,
-                        timestamp_re: re.Pattern) -> int:
+_BOUNDARY_RE = re.compile(r'以上報告|以上說明|報告完畢')
+
+
+def _find_case_boundary(lines: List[str], start: int, end: int) -> int:
     """在 start..end 之間找到前案結束的位置，回傳後段的起始行號。
 
-    搜尋「以上報告」等結束標記（必須是獨立短句，非案由中的片段），
-    從後往前找最後一個匹配，確保切到正確的邊界。
+    搜尋「以上報告」等結束標記（必須是獨立短句 ≤10 字），
+    取第一個匹配作為前案結束點。
     """
-    # 結束標記必須是短行（去時間戳後 ≤ 10 字），避免匹配到案由或說明段落
-    boundary_patterns = re.compile(r'以上報告|以上說明|報告完畢')
-    last_boundary = -1
     for i in range(start, end):
-        clean = timestamp_re.sub('', lines[i]).strip()
-        if len(clean) <= 10 and boundary_patterns.search(clean):
-            last_boundary = i
-
-    if last_boundary >= 0:
-        # 跳過結束標記後的幾行（主席確認「好」「沒有」等）
-        return min(last_boundary + 5, end)
+        clean = _TIMESTAMP_RE.sub('', lines[i]).strip()
+        if len(clean) <= 10 and _BOUNDARY_RE.search(clean):
+            # 跳過結束標記後的幾行（主席確認「好」「沒有」等）
+            return min(i + 5, end)
 
     # 找不到明確結束標記，取後 60%
     return start + int((end - start) * 0.4)
@@ -201,7 +200,7 @@ def _fill_gaps(agendas: List[Dict], text: str, base) -> List[Dict]:
     if not agendas:
         return agendas
 
-    timestamp_re = re.compile(r'\[[\d:. -]+\]\s*')
+    timestamp_re = _TIMESTAMP_RE
     lines = text.split('\n')
 
     # 收集每個 section 已存在的案號
@@ -223,20 +222,26 @@ def _fill_gaps(agendas: List[Dict], text: str, base) -> List[Dict]:
         gap_end = nxt['line_idx']
         # 嘗試找到 curr 案結束的位置，只送後半段給 LLM
         # 搜尋「以上報告」等結束標記，從該處之後開始取
-        trimmed_start = _find_case_boundary(lines, gap_start, gap_end, timestamp_re)
-        gap_lines = [timestamp_re.sub('', l) for l in lines[trimmed_start:gap_end]]
+        trimmed_start = _find_case_boundary(lines, gap_start, gap_end)
+        gap_lines = [_TIMESTAMP_RE.sub('', l) for l in lines[trimmed_start:gap_end]]
         gap_text = '\n'.join(gap_lines)
-        for missing_idx in range(curr['index'] + 1, nxt['index']):
-            if missing_idx in section_existing:
-                continue  # 案號在 section 其他位置已存在，不需補
-            gaps.append({
-                'after_pos': i,
-                'type': curr['type'],
-                'index': missing_idx,
-                'gap_text': gap_text,
-                'gap_start': trimmed_start,
-                'gap_end': gap_end,
-            })
+        # 找出此區間內真正缺少的案號（跳過已在 section 其他位置存在的）
+        missing = [
+            idx for idx in range(curr['index'] + 1, nxt['index'])
+            if idx not in section_existing
+        ]
+        if not missing:
+            continue
+        # 即使跳了多號，同一段 gap_text 只建一個 gap entry
+        # （一段文字裡通常只有一個漏標議案，多號跳躍更可能是編號問題）
+        gaps.append({
+            'after_pos': i,
+            'type': curr['type'],
+            'index': missing[0],
+            'gap_text': gap_text,
+            'gap_start': trimmed_start,
+            'gap_end': gap_end,
+        })
 
     if not gaps:
         return agendas
@@ -292,7 +297,7 @@ def _fill_gaps(agendas: List[Dict], text: str, base) -> List[Dict]:
 
 def _extract_header_text(text: str, first_agenda_line: int) -> str:
     """提取會議開頭（第一案之前）的文字，去掉時間戳。"""
-    timestamp_re = re.compile(r'\[[\d:. -]+\]\s*')
+    timestamp_re = _TIMESTAMP_RE
     lines = text.split('\n')
     clean_lines = [timestamp_re.sub('', l) for l in lines[:first_agenda_line]]
     return '\n'.join(clean_lines)
