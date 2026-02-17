@@ -44,7 +44,8 @@ def _cn_to_int(s: str) -> int:
     return 0
 
 # 壹貳參...序號
-_FORMAL_NUMS = ['壹', '貳', '參', '肆', '伍', '陸', '柒', '捌', '玖', '拾']
+_FORMAL_NUMS = ['壹', '貳', '參', '肆', '伍', '陸', '柒', '捌', '玖', '拾',
+                '拾壹', '拾貳', '拾參', '拾肆', '拾伍']
 
 # Ollama structured output JSON schemas
 _HEADER_SCHEMA = {
@@ -73,12 +74,23 @@ _AGENDA_SCHEMA = {
 }
 
 
+def _recalculate_texts(agendas: List[Dict], lines: List[str]) -> None:
+    """根據 line_idx 順序重新計算每案的 text（就地修改）。"""
+    for i, agenda in enumerate(agendas):
+        start = agenda['line_idx']
+        end = agendas[i + 1]['line_idx'] if i + 1 < len(agendas) else len(lines)
+        clean_lines = [_TIMESTAMP_RE.sub('', l) for l in lines[start:end]]
+        agenda['text'] = '\n'.join(clean_lines)
+
+
 def summarize(text: str, base) -> Optional[str]:
     """入口。回傳摘要字串，或 None 表示無法處理（由 base 走 fallback）。"""
     lines = text.split('\n')
     agendas = _split_by_agenda(lines)
     if agendas:
         agendas = _fill_gaps(agendas, lines, base)
+        agendas.sort(key=lambda a: a['line_idx'])
+        _recalculate_texts(agendas, lines)
         return _agenda_based_summarize(lines, agendas, base)
 
     logger.info("未偵測到議案標記，回退至通用摘要")

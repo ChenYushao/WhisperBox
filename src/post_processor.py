@@ -1,7 +1,7 @@
 import re
 import json
 from pathlib import Path
-from typing import Dict, List, Set
+from typing import Dict, List
 import logging
 from datetime import datetime
 from pypinyin import pinyin, Style
@@ -22,6 +22,10 @@ class PostProcessor:
         self.common_mistakes = self._keywords_data.get('common_mistakes', {})
         self.regex_corrections = self._load_regex_corrections()
         self.terminology_map = self._load_terminology_map()
+
+        # 拼音比對用的快取（從 common_mistakes 衍生，只需算一次）
+        self._pinyin_index = None
+        self._known_variants = None
 
         # 初始化術語統計追蹤
         self.key_usage_stats = self._initialize_key_stats()
@@ -340,23 +344,28 @@ class PostProcessor:
 
         # 使用術語對應表進行替換
         for wrong_term, correct_term in sorted_terms:
-            if wrong_term in corrected_text:
-                old_text = corrected_text
-                # 計算這個錯誤變體出現的次數
-                occurrence_count = corrected_text.count(wrong_term)
+            old_text = corrected_text
+            corrected_text = corrected_text.replace(wrong_term, correct_term)
+            if corrected_text is old_text:  # replace 未匹配時回傳同一物件
+                continue
 
-                # 直接字符串替換，不使用詞邊界（中文不適用）
-                corrected_text = corrected_text.replace(wrong_term, correct_term)
-                if corrected_text != old_text:
-                    replacement_count += occurrence_count
+            # 透過長度差推算替換次數，避免額外掃描
+            len_diff = len(correct_term) - len(wrong_term)
+            if len_diff != 0:
+                occurrence_count = (len(corrected_text) - len(old_text)) // len_diff
+            else:
+                # 等長替換（罕見），需回溯計算
+                occurrence_count = old_text.count(wrong_term)
 
-                    # 更新統計資料
-                    if correct_term in self.key_usage_stats:
-                        self.key_usage_stats[correct_term]['total_usage'] += occurrence_count
-                        self.key_usage_stats[correct_term]['variant_usage'][wrong_term] += occurrence_count
+            replacement_count += occurrence_count
 
-                    logger.debug("術語校正: %s → %s (%d 次)",
-                                 wrong_term, correct_term, occurrence_count)
+            # 更新統計資料
+            if correct_term in self.key_usage_stats:
+                self.key_usage_stats[correct_term]['total_usage'] += occurrence_count
+                self.key_usage_stats[correct_term]['variant_usage'][wrong_term] += occurrence_count
+
+            logger.debug("術語校正: %s → %s (%d 次)",
+                         wrong_term, correct_term, occurrence_count)
 
         if replacement_count > 0:
             logger.info("完成術語校正，共替換 %d 個術語", replacement_count)
@@ -493,21 +502,25 @@ class PostProcessor:
         return ' '.join(p[0] for p in result)
 
     def _build_pinyin_index(self) -> Dict[str, str]:
-        """建立術語拼音索引：{pinyin_key: correct_term}"""
-        index = {}
-        for correct_term in self.common_mistakes.keys():
-            py_key = self._get_pinyin_key(correct_term)
-            index[py_key] = correct_term
-        return index
+        """建立術語拼音索引：{pinyin_key: correct_term}（快取）"""
+        if self._pinyin_index is None:
+            index = {}
+            for correct_term in self.common_mistakes.keys():
+                py_key = self._get_pinyin_key(correct_term)
+                index[py_key] = correct_term
+            self._pinyin_index = index
+        return self._pinyin_index
 
-    def _get_known_variants(self) -> Set[str]:
-        """取得所有已知的錯誤變體集合"""
-        variants = set()
-        for correct_term, wrong_list in self.common_mistakes.items():
-            variants.add(correct_term)
-            for w in wrong_list:
-                variants.add(w)
-        return variants
+    def _get_known_variants(self) -> set:
+        """取得所有已知的錯誤變體集合（快取）"""
+        if self._known_variants is None:
+            variants = set()
+            for correct_term, wrong_list in self.common_mistakes.items():
+                variants.add(correct_term)
+                for w in wrong_list:
+                    variants.add(w)
+            self._known_variants = variants
+        return self._known_variants
 
     def _discover_pinyin_variants(self, text: str) -> Dict:
         """

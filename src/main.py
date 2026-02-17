@@ -12,18 +12,26 @@ from pathlib import Path
 from typing import Optional
 
 from .config import config
+from .audio_splitter import SUPPORTED_AUDIO_FORMATS
 from .batch_processor import BatchProcessor
 from .post_processor import PostProcessor
 from .status_tracker import StatusTracker
 from .summarizer import Summarizer
 from .text_utils import to_traditional
 
+logger = logging.getLogger(__name__)
+
 def setup_logging(course_name: Optional[str] = None):
+    # 防止重複呼叫時加入重複 handler
+    root_logger = logging.getLogger()
+    if root_logger.handlers:
+        return
+
     log_config = config.get('logging', {})
-    
+
     log_level = getattr(logging, log_config.get('level', 'INFO').upper())
     log_format = log_config.get('format', '%(asctime)s - %(name)s - %(levelname)s - %(message)s')
-    
+
     # 設定根日誌器
     logging.basicConfig(
         level=log_level,
@@ -32,14 +40,11 @@ def setup_logging(course_name: Optional[str] = None):
             logging.StreamHandler(sys.stdout)
         ]
     )
-    
+
     # 動態產生日誌檔案名稱
-    if course_name:
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        log_filename = f"{course_name}_{timestamp}.log"
-    else:
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        log_filename = f"system_{timestamp}.log"
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    prefix = course_name if course_name else "system"
+    log_filename = f"{prefix}_{timestamp}.log"
     
     # 確保日誌目錄存在
     log_dir = Path("logs")
@@ -61,25 +66,19 @@ def _group_by_session(successful_tasks, input_dir: str):
     input_path = Path(input_dir)
     sessions = defaultdict(list)
 
+    # 建立 {file_stem: subdir_name} lookup map，避免 O(n*m) 掃描
+    stem_to_session = {}
+    if input_path.exists():
+        for subdir in input_path.iterdir():
+            if subdir.is_dir():
+                for audio in subdir.iterdir():
+                    stem_to_session[audio.stem] = subdir.name
+
     for task_id, json_file in successful_tasks:
-        # 從 task_id 反推原始音檔的父目錄
-        # task_id 格式: course_sessionName_fileStem 或 course_fileStem
         json_path = Path(json_file)
         file_stem = json_path.stem
 
-        # 檢查是否來自子目錄：掃描 input 子目錄找匹配
-        matched_session = None
-        if input_path.exists():
-            for subdir in input_path.iterdir():
-                if subdir.is_dir():
-                    for audio in subdir.iterdir():
-                        if audio.stem == file_stem:
-                            matched_session = subdir.name
-                            break
-                if matched_session:
-                    break
-
-        session_name = matched_session or file_stem
+        session_name = stem_to_session.get(file_stem, file_stem)
         sessions[session_name].append((task_id, json_file))
 
     # 每個 session 內按檔名排序
@@ -150,7 +149,7 @@ def _summarize_sessions(sessions: dict, summarizer,
             success_count += 1
         except Exception as e:
             print(f"✗ {session_name} 摘要失敗: {e}")
-            logging.exception("摘要失敗: %s", session_name)
+            logger.exception("摘要失敗: %s", session_name)
 
     return success_count
 
@@ -180,7 +179,29 @@ async def process_course(args):
             return 0
 
         print(f"找到 {len(tasks)} 個音檔待處理")
-        
+
+        # 強制重轉：刪除已存在的輸出檔案（含 transcript / summary）
+        if args.force:
+            output_base = Path(f"courses/{course_name}/output")
+            removed = 0
+            for task in tasks:
+                stem = Path(task.audio_file).stem
+                for ext in ('.json', '.txt'):
+                    f = output_base / "raw" / f"{stem}{ext}"
+                    if f.exists():
+                        f.unlink()
+                        removed += 1
+            # 清除 transcript / summary（以 session 或檔名命名，直接清整個目錄內容）
+            for subdir in ('transcript', 'summary'):
+                d = output_base / subdir
+                if d.exists():
+                    for f in d.iterdir():
+                        if f.is_file():
+                            f.unlink()
+                            removed += 1
+            if removed:
+                print(f"已刪除 {removed} 個舊輸出檔案")
+
         # 檢查是否需要恢復失敗的任務
         if args.resume:
             failed_tasks = processor.resume_failed_tasks()
@@ -243,7 +264,7 @@ async def process_course(args):
         return 1
     except Exception as e:
         print(f"處理過程發生錯誤: {e}")
-        logging.exception("處理過程發生錯誤")
+        logger.exception("處理過程發生錯誤")
         return 1
 
 def show_status(args):
@@ -382,6 +403,17 @@ def summarize_course(args):
     transcript_dir.mkdir(parents=True, exist_ok=True)
     summary_dir.mkdir(parents=True, exist_ok=True)
 
+    # --force: 刪除舊的 transcript 和 summary，強制重新合併與摘要
+    if args.force:
+        removed = 0
+        for d in (transcript_dir, summary_dir):
+            for f in d.iterdir():
+                if f.is_file():
+                    f.unlink()
+                    removed += 1
+        if removed:
+            print(f"已刪除 {removed} 個舊檔案")
+
     summarizer = Summarizer(course_name)
     success_count = _summarize_sessions(
         sessions, summarizer, transcript_dir, summary_dir
@@ -405,8 +437,7 @@ def list_courses(args):
             audio_files = []
             
             if input_dir.exists():
-                supported_formats = {'.mp3', '.wav', '.m4a', '.flac', '.aac', '.ogg'}
-                for ext in supported_formats:
+                for ext in SUPPORTED_AUDIO_FORMATS:
                     audio_files.extend(input_dir.glob(f"*{ext}"))
                     audio_files.extend(input_dir.glob(f"*/*{ext}"))
 
@@ -441,6 +472,7 @@ def main():
     process_parser.add_argument('course', help='課程名稱')
     process_parser.add_argument('--no-post-process', action='store_true', help='跳過後處理（術語校正等）')
     process_parser.add_argument('--resume', action='store_true', help='恢復失敗的任務')
+    process_parser.add_argument('--force', action='store_true', help='強制重新轉錄（刪除已存在的輸出檔案）')
     process_parser.add_argument('--files', nargs='+', help='指定要處理的音檔名稱（不需完整路徑）')
     
     # post-process 指令
@@ -451,6 +483,7 @@ def main():
     # summarize 指令
     sum_parser = subparsers.add_parser('summarize', help='對轉錄結果生成 LLM 摘要')
     sum_parser.add_argument('course', help='課程名稱')
+    sum_parser.add_argument('--force', action='store_true', help='重新合併逐字稿並重新摘要')
     sum_parser.add_argument('--files', nargs='+', help='指定要摘要的檔案名稱')
 
     # status 指令
@@ -505,7 +538,7 @@ def main():
             print(f"未知指令: {args.command}")
             return 1
     except Exception as e:
-        logging.exception("執行指令失敗: %s", args.command)
+        logger.exception("執行指令失敗: %s", args.command)
         print(f"執行失敗: {e}")
         return 1
 

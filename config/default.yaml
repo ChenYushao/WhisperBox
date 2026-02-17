@@ -1,10 +1,11 @@
 # WhisperBox 預設配置
 whisper:
+  backend: "mlx-whisper"  # "openai-whisper" 或 "mlx-whisper"
   model: "large-v3"
   language: "zh"
   task: "transcribe"
   fp16: true
-  device: "cpu"  # auto, cpu, cuda, mps
+  device: "auto"  # auto, cpu, cuda, mps
 
 audio:
   chunk_duration: 1800  # 30分鐘 (秒)
@@ -23,7 +24,7 @@ processing:
   max_concurrent: 1      # 同時處理的檔案數 (保守使用資源)
   temp_cleanup: false    # 是否自動清理暫存檔
   resume_on_failure: true
-  cpu_threads: 1       # CPU 線程數: "auto" 使用系統核心數的一半, 或設定具體數字 (如 2, 4)
+  cpu_threads: 1      # CPU 線程數: "auto" 使用系統核心數的一半, 或設定具體數字 (如 2, 4)
 
 llm:
   model: "qwen3:14b"

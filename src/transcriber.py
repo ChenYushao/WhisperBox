@@ -1,3 +1,4 @@
+import os
 import whisper
 import torch
 import logging
@@ -7,6 +8,10 @@ import json
 from .config import config
 
 logger = logging.getLogger(__name__)
+
+GAP_THRESHOLD = 5.0   # 秒 — 低於此不補（正常停頓）
+GAP_PADDING = 2.0     # 秒 — 前後各加 padding，給 Whisper 足夠上下文
+MAX_GAP_FILLS = 20    # 最多補轉的空洞數量
 
 class WhisperTranscriber:
     def __init__(self, course_name: str = None):
@@ -24,6 +29,7 @@ class WhisperTranscriber:
         self._setup_cpu_threads()
 
         self.model = None
+        self._tokenizer = None
         self._initial_prompt = self._get_initial_prompt()
 
     def _get_device(self) -> str:
@@ -40,21 +46,10 @@ class WhisperTranscriber:
         return device_config
 
     def _determine_fp16(self) -> bool:
-        """
-        根據設備類型自動決定是否使用 FP16
-        CPU 不支援 FP16，GPU 可以使用 FP16
-        """
-        config_fp16 = self.whisper_config.get('fp16', True)
-
+        """根據設備類型自動決定是否使用 FP16。CPU 不支援 FP16。"""
         if self.device == 'cpu':
-            # CPU 不支援 FP16，強制使用 FP32
             return False
-        elif self.device in ['cuda', 'mps']:
-            # GPU 可以使用 FP16，使用配置值
-            return config_fp16
-        else:
-            # 其他情況使用配置值
-            return config_fp16
+        return self.whisper_config.get('fp16', True)
 
     def _setup_cpu_threads(self) -> None:
         """
@@ -149,13 +144,13 @@ class WhisperTranscriber:
         prompt_file = Path(f"courses/{self.course_name}/prompt-whisper.txt")
         if not prompt_file.exists():
             raise FileNotFoundError(
-                "課程 %s 未找到 prompt-whisper.txt，"
-                "請在 courses/%s/ 下建立此檔案" % (self.course_name, self.course_name)
+                f"課程 {self.course_name} 未找到 prompt-whisper.txt，"
+                f"請在 courses/{self.course_name}/ 下建立此檔案"
             )
 
         prompt = prompt_file.read_text(encoding='utf-8').strip()
         if not prompt:
-            raise ValueError("prompt-whisper.txt 是空的: %s" % prompt_file)
+            raise ValueError(f"prompt-whisper.txt 是空的: {prompt_file}")
 
         token_count = len(self._get_tokenizer().encode(prompt))
         if token_count > 224:
@@ -170,7 +165,7 @@ class WhisperTranscriber:
 
     def _get_tokenizer(self):
         """取得 Whisper tokenizer（一次性初始化）。"""
-        if not hasattr(self, '_tokenizer'):
+        if self._tokenizer is None:
             self._tokenizer = whisper.tokenizer.get_tokenizer(
                 multilingual=True, language='zh'
             )
@@ -215,6 +210,108 @@ class WhisperTranscriber:
             'chunk_count': len(transcriptions)
         }
 
+    def fill_gaps(self, combined_result: Dict, audio_file: str,
+                  temp_dir: str, audio_splitter) -> Dict:
+        """
+        掃描合併結果中的時間空洞，從原始音檔切出空洞片段重新轉錄並插入。
+        只跑一輪，不遞迴。
+        """
+        segments = combined_result.get('segments', [])
+        if len(segments) < 2:
+            return combined_result
+
+        # 找出所有超過閾值的空洞
+        gaps = []
+        for i in range(len(segments) - 1):
+            prev_end = segments[i].get('end', 0)
+            next_start = segments[i + 1].get('start', 0)
+            gap_duration = next_start - prev_end
+            if gap_duration > GAP_THRESHOLD:
+                gaps.append((prev_end, next_start, gap_duration))
+
+        if not gaps:
+            logger.info("未偵測到時間空洞")
+            return combined_result
+
+        logger.info("偵測到 %d 個時間空洞", len(gaps))
+
+        # 限制補轉數量
+        if len(gaps) > MAX_GAP_FILLS:
+            logger.warning(
+                "空洞數量 %d 超過上限 %d，只補轉前 %d 個",
+                len(gaps), MAX_GAP_FILLS, MAX_GAP_FILLS
+            )
+            gaps = gaps[:MAX_GAP_FILLS]
+
+        # 對每個空洞進行補轉
+        gap_chunks = []
+        new_segments = []
+        Path(temp_dir).mkdir(parents=True, exist_ok=True)
+
+        for idx, (gap_start, gap_end, gap_duration) in enumerate(gaps):
+            logger.info(
+                "補轉空洞 %d/%d: %.1fs - %.1fs（%.1f 秒）",
+                idx + 1, len(gaps), gap_start, gap_end, gap_duration
+            )
+
+            # 加 padding 切出片段
+            extract_start = max(0, gap_start - GAP_PADDING)
+            extract_end = gap_end + GAP_PADDING
+            extract_duration = extract_end - extract_start
+
+            chunk_file = os.path.join(temp_dir, f"gap_fill_{idx:03d}.wav")
+            gap_chunks.append(chunk_file)
+
+            success = audio_splitter.extract_chunk(
+                audio_file, chunk_file, extract_start, extract_duration
+            )
+            if not success:
+                logger.warning("空洞片段切分失敗: %.1fs - %.1fs", gap_start, gap_end)
+                continue
+
+            try:
+                result = self.transcribe_audio(chunk_file, start_time=extract_start)
+            except Exception as e:
+                logger.warning("空洞補轉失敗 %.1fs - %.1fs: %s", gap_start, gap_end, e)
+                continue
+
+            # 只保留落在原始空洞時間範圍內的 segments
+            for seg in result.get('segments', []):
+                seg_start = seg.get('start', 0)
+                seg_end = seg.get('end', 0)
+                if seg_end > gap_start and seg_start < gap_end:
+                    new_segments.append(seg)
+
+        # 清理暫存的 gap chunk 檔案
+        for chunk_file in gap_chunks:
+            try:
+                if os.path.exists(chunk_file):
+                    os.remove(chunk_file)
+            except OSError:
+                pass
+
+        if not new_segments:
+            logger.info("補轉未產生新的 segments")
+            return combined_result
+
+        # 合併新舊 segments 並按時間排序
+        all_segments = segments + new_segments
+        all_segments.sort(key=lambda s: s.get('start', 0))
+
+        # 重建 text
+        combined_text = ''.join(
+            seg.get('text', '').strip() for seg in all_segments
+        )
+
+        combined_result['segments'] = all_segments
+        combined_result['text'] = combined_text
+
+        logger.info(
+            "空洞補轉完成：補了 %d 個空洞，新增 %d 個 segments",
+            len(gaps), len(new_segments)
+        )
+        return combined_result
+
     def save_transcription(self, result: Dict, output_file: str, format_type: str = 'txt') -> None:
         output_path = Path(output_file)
         output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -228,7 +325,7 @@ class WhisperTranscriber:
         elif format_type == 'vtt':
             self._save_as_vtt(result, output_file)
         else:
-            raise ValueError("不支援的輸出格式: %s" % format_type)
+            raise ValueError(f"不支援的輸出格式: {format_type}")
 
     def _save_as_txt(self, result: Dict, output_file: str) -> None:
         with open(output_file, 'w', encoding='utf-8') as f:

@@ -6,7 +6,7 @@ from typing import List, Dict, Optional
 import logging
 from dataclasses import dataclass
 from .config import config
-from .audio_splitter import AudioSplitter
+from .audio_splitter import AudioSplitter, SUPPORTED_AUDIO_FORMATS
 from .transcriber import WhisperTranscriber
 from .status_tracker import StatusTracker
 
@@ -27,7 +27,13 @@ class BatchProcessor:
         self.resume_on_failure = self.processing_config.get('resume_on_failure', True)
 
         self.audio_splitter = AudioSplitter()
-        self.transcriber = WhisperTranscriber(course_name=course_name)
+
+        self.backend = config.get('whisper.backend', 'openai-whisper')
+        if self.backend == 'mlx-whisper':
+            from .transcriber_mlx import MLXWhisperTranscriber
+            self.transcriber = MLXWhisperTranscriber(course_name=course_name)
+        else:
+            self.transcriber = WhisperTranscriber(course_name=course_name)
         self._transcribe_lock = threading.Lock()  # Whisper model 不是 thread-safe
         self.status_tracker = StatusTracker()
 
@@ -68,6 +74,8 @@ class BatchProcessor:
 
         logger.info("批次處理完成，成功: %d 個",
                      sum(1 for r in results if not isinstance(r, Exception)))
+
+        self.status_tracker.flush()
         return final_results
 
     async def _process_single_task(self, semaphore: asyncio.Semaphore, task: ProcessingTask) -> str:
@@ -115,7 +123,7 @@ class BatchProcessor:
             )
 
             if not chunks:
-                raise Exception("音檔切分失敗")
+                raise RuntimeError(f"音檔切分失敗: {task.audio_file}")
 
             # 步驟2: 轉錄處理
             self.status_tracker.update_task_status(task.task_id, 'processing', {
@@ -126,7 +134,8 @@ class BatchProcessor:
 
             # 建立 chunks 輸出目錄
             base_name = Path(task.audio_file).stem
-            chunks_output_dir = f"{self.course_dir}/output/raw/chunks"
+            raw_output_dir = f"{self.course_dir}/output/raw"
+            chunks_output_dir = f"{raw_output_dir}/chunks"
             Path(chunks_output_dir).mkdir(parents=True, exist_ok=True)
 
             transcriptions = []
@@ -168,8 +177,18 @@ class BatchProcessor:
 
             combined_result = self.transcriber.combine_transcriptions(transcriptions)
 
-            # 步驟4: 儲存原始轉錄
-            raw_output_dir = f"{self.course_dir}/output/raw"
+            # 步驟3.5: 補轉時間空洞
+            self.status_tracker.update_task_status(task.task_id, 'processing', {
+                'stage': 'fill_gaps'
+            })
+
+            with self._transcribe_lock:
+                combined_result = self.transcriber.fill_gaps(
+                    combined_result, task.audio_file,
+                    temp_dir, self.audio_splitter
+                )
+
+            # 步驟4: 儲存原始轉錄（raw_output_dir 已在步驟2建立）
             Path(raw_output_dir).mkdir(parents=True, exist_ok=True)
 
             raw_output_file = f"{raw_output_dir}/{base_name}.txt"
@@ -198,7 +217,7 @@ class BatchProcessor:
             # 警告失敗的 chunks
             if failed_chunks:
                 failed_ranges = [
-                    "chunk %d（%.0fs-%.0fs）" % (i, s, e) for i, s, e, _ in failed_chunks
+                    f"chunk {i}（{s:.0f}s-{e:.0f}s）" for i, s, e, _ in failed_chunks
                 ]
                 logger.warning(
                     "任務 %s 有 %d 個區塊轉錄失敗，逐字稿中會有空洞: %s",
@@ -231,11 +250,9 @@ class BatchProcessor:
 
         if os.path.exists(json_output_file):
             try:
-                with open(json_output_file, 'r', encoding='utf-8') as f:
-                    content = f.read().strip()
-                    if content:
-                        return json_output_file
-            except Exception:
+                if os.path.getsize(json_output_file) > 0:
+                    return json_output_file
+            except OSError:
                 pass
 
         return None
@@ -243,14 +260,13 @@ class BatchProcessor:
     def scan_input_directory(self, input_dir: str) -> List[ProcessingTask]:
         input_path = Path(input_dir)
         if not input_path.exists():
-            raise FileNotFoundError("輸入目錄不存在: %s" % input_dir)
+            raise FileNotFoundError(f"輸入目錄不存在: {input_dir}")
 
         tasks = []
-        supported_formats = {'.mp3', '.wav', '.m4a', '.flac', '.aac', '.ogg'}
 
         # 掃描音檔：input/ 直接下的檔案 + 子目錄內的檔案
         audio_files = []
-        for ext in supported_formats:
+        for ext in SUPPORTED_AUDIO_FORMATS:
             audio_files.extend(input_path.glob(f"*{ext}"))
             audio_files.extend(input_path.glob(f"*/*{ext}"))
         audio_files.sort(key=lambda f: (f.parent.name, f.name))
@@ -260,8 +276,8 @@ class BatchProcessor:
         for af in audio_files:
             if af.stem in seen_stems:
                 raise ValueError(
-                    "檔名衝突: '%s' 同時存在於 '%s' 和 '%s'，請重新命名其中一個檔案"
-                    % (af.stem, seen_stems[af.stem].parent, af.parent)
+                    f"檔名衝突: '{af.stem}' 同時存在於 '{seen_stems[af.stem].parent}'"
+                    f" 和 '{af.parent}'，請重新命名其中一個檔案"
                 )
             seen_stems[af.stem] = af
 

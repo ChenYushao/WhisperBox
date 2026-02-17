@@ -9,6 +9,8 @@ from .config import config
 
 logger = logging.getLogger(__name__)
 
+MAX_HISTORY_ENTRIES = 1000
+
 class StatusTracker:
     def __init__(self):
         self.status_dir = config.get('paths.status_dir', 'status')
@@ -77,9 +79,8 @@ class StatusTracker:
 
     def _save_history(self, history_data: list) -> None:
         try:
-            # 限制歷史記錄數量，保留最近1000筆
-            if len(history_data) > 1000:
-                history_data = history_data[-1000:]
+            if len(history_data) > MAX_HISTORY_ENTRIES:
+                history_data = history_data[-MAX_HISTORY_ENTRIES:]
 
             with open(self.history_file, 'w', encoding='utf-8') as f:
                 json.dump(history_data, f, ensure_ascii=False, indent=2)
@@ -133,9 +134,10 @@ class StatusTracker:
                 if 'stage' in details:
                     status_data[task_id]['stage'] = details['stage']
 
-                # 計算進度百分比
+                # 計算進度百分比（failed 時保留原進度值）
                 progress = self._calculate_progress(status, details)
-                status_data[task_id]['progress'] = progress
+                if progress is not None:
+                    status_data[task_id]['progress'] = progress
 
             self._save_status(status_data)
 
@@ -158,7 +160,7 @@ class StatusTracker:
         if status == 'completed':
             return 100.0
         elif status == 'failed':
-            return 0.0
+            return None  # 保留原進度值
         elif status == 'processing':
             stage = details.get('stage', '')
 
@@ -187,11 +189,13 @@ class StatusTracker:
         return 0.0
 
     def get_task_status(self, task_id: str) -> Optional[Dict[str, Any]]:
-        status_data = self._load_status()
-        return status_data.get(task_id)
+        with self._lock:
+            status_data = self._load_status()
+            return status_data.get(task_id)
 
     def get_all_status(self) -> Dict[str, Dict[str, Any]]:
-        return self._load_status()
+        with self._lock:
+            return self._load_status()
 
     def cleanup_completed_tasks(self, days_old: int = 7) -> int:
         with self._lock:
@@ -224,7 +228,8 @@ class StatusTracker:
         return len(tasks_to_remove)
 
     def get_processing_summary(self) -> Dict[str, Any]:
-        all_status = self._load_status()
+        with self._lock:
+            all_status = self._load_status()
 
         summary = {
             'total_tasks': len(all_status),

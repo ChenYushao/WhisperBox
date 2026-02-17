@@ -14,34 +14,42 @@ class Config:
     def _find_config_file(self) -> str:
         possible_paths = [
             "config/default.yaml",
-            "../config/default.yaml",
-            os.path.join(os.path.dirname(__file__), "../config/default.yaml")
+            os.path.join(os.path.dirname(__file__), "../config/default.yaml"),
         ]
-        
+
         for path in possible_paths:
             if os.path.exists(path):
                 return path
-        
+
         raise FileNotFoundError("找不到配置檔案 default.yaml")
     
     def _load_config(self) -> Dict[str, Any]:
-        with open(self.config_path, 'r', encoding='utf-8') as f:
-            config = yaml.safe_load(f)
-        
+        try:
+            with open(self.config_path, 'r', encoding='utf-8') as f:
+                config = yaml.safe_load(f)
+        except yaml.YAMLError as e:
+            raise ValueError(f"配置檔案格式錯誤 {self.config_path}: {e}") from e
+
+        if not isinstance(config, dict):
+            raise ValueError(f"配置檔案內容無效 {self.config_path}: 預期 dict，得到 {type(config).__name__}")
+
         # 環境變數覆蓋
         self._apply_env_overrides(config)
         return config
     
     def _apply_env_overrides(self, config: Dict[str, Any]) -> None:
         # Whisper 相關環境變數
-        if os.getenv('WHISPER_MODEL'):
+        if os.getenv('WHISPER_MODEL') and 'whisper' in config:
             config['whisper']['model'] = os.getenv('WHISPER_MODEL')
-        if os.getenv('WHISPER_DEVICE'):
+        if os.getenv('WHISPER_DEVICE') and 'whisper' in config:
             config['whisper']['device'] = os.getenv('WHISPER_DEVICE')
-        
+
         # 處理相關環境變數
-        if os.getenv('MAX_CONCURRENT'):
-            config['processing']['max_concurrent'] = int(os.getenv('MAX_CONCURRENT'))
+        if os.getenv('MAX_CONCURRENT') and 'processing' in config:
+            try:
+                config['processing']['max_concurrent'] = int(os.getenv('MAX_CONCURRENT'))
+            except ValueError:
+                pass
     
     def get(self, key: str, default=None):
         keys = key.split('.')
@@ -94,15 +102,10 @@ class Config:
     
     def ensure_directories(self) -> None:
         paths = self.get_paths_config()
-        
+
         for path_key, path_value in paths.items():
             if path_key.endswith('_dir'):
                 Path(path_value).mkdir(parents=True, exist_ok=True)
-        
-        # 確保日誌目錄存在
-        log_dir = self.get('paths.log_dir', 'logs')
-        if log_dir:
-            Path(log_dir).mkdir(parents=True, exist_ok=True)
 
 # 全域配置實例
 config = Config()

@@ -8,6 +8,8 @@ from .config import config
 
 logger = logging.getLogger(__name__)
 
+SUPPORTED_AUDIO_FORMATS = {'.mp3', '.wav', '.m4a', '.flac', '.aac', '.ogg'}
+
 class AudioSplitter:
     def __init__(self):
         self.audio_config = config.get_audio_config()
@@ -69,7 +71,7 @@ class AudioSplitter:
             output_file = output_path / f"{base_name}_chunk_{chunk_index:03d}.{self.format}"
 
             # 切分音檔
-            success = self._extract_chunk(
+            success = self.extract_chunk(
                 input_file,
                 str(output_file),
                 start_time,
@@ -121,7 +123,7 @@ class AudioSplitter:
             logger.error("無法取得音檔長度: %s", e)
             raise
 
-    def _extract_chunk(self, input_file: str, output_file: str, start_time: float, duration: float) -> bool:
+    def extract_chunk(self, input_file: str, output_file: str, start_time: float, duration: float) -> bool:
         try:
             cmd = [
                 'ffmpeg',
@@ -173,8 +175,7 @@ class AudioSplitter:
             cmd = [
                 'ffmpeg',
                 '-i', audio_file,
-                '-af', 'silencedetect=noise=%sdB:duration=%s' % (
-                    self.silence_threshold, self.silence_min_duration),
+                '-af', f'silencedetect=noise={self.silence_threshold}dB:duration={self.silence_min_duration}',
                 '-f', 'null',
                 '-'
             ]
