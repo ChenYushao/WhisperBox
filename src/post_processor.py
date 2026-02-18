@@ -291,9 +291,34 @@ class PostProcessor:
             processed_dir = f"{self.course_dir}/output/processed"
             Path(processed_dir).mkdir(parents=True, exist_ok=True)
 
+            # 儲存 TXT
             output_file = f"{processed_dir}/{base_name}.txt"
             with open(output_file, 'w', encoding='utf-8') as f:
                 f.write(processed_text)
+
+            # 儲存校正後的 JSON（保留 segment 結構，text 已校正）
+            if is_json_format and json_data.get('segments'):
+                processed_json_data = dict(json_data)
+                processed_json_data['text'] = processed_text
+                processed_segments = []
+                for seg in json_data['segments']:
+                    new_seg = dict(seg)
+                    seg_text = seg.get('text', '').strip()
+                    if seg_text:
+                        seg_text = self._basic_cleanup(seg_text)
+                        seg_text = self._s2t_convert(seg_text)
+                        if self.regex_corrections:
+                            seg_text = self._regex_correct_terminology(seg_text)
+                        if self.course_config.get('terminology_correction', True):
+                            seg_text = self._correct_terminology(seg_text)
+                        seg_text = self._pattern_corrections(seg_text)
+                        new_seg['text'] = seg_text
+                    processed_segments.append(new_seg)
+                processed_json_data['segments'] = processed_segments
+                json_output_file = f"{processed_dir}/{base_name}.json"
+                with open(json_output_file, 'w', encoding='utf-8') as f:
+                    json.dump(processed_json_data, f, ensure_ascii=False, indent=2)
+                logger.info("已輸出校正後 JSON: %s", json_output_file)
 
             # 拼音比對自動發現未知變體
             if self.course_config.get('pinyin_discovery', False):
@@ -325,6 +350,10 @@ class PostProcessor:
         # 移除多餘的空白，但保留換行符
         text = re.sub(r'[^\S\n]+', ' ', text)  # 壓縮空格但保留換行
         text = re.sub(r'\n\n+', '\n\n', text)  # 清理多餘的連續換行
+
+        # 移除非中英文字符的幻覺（韓文、日文假名等）
+        if self.course_config.get('strip_foreign_scripts', True):
+            text = re.sub(r'[\u3040-\u309f\u30a0-\u30ff\uac00-\ud7af\u1100-\u11ff\u3130-\u318f]+', '', text)
 
         # 移除非ASCII字符（但保留中文）
         text = re.sub(r'[^\u4e00-\u9fff\u3400-\u4dbf\w\s\.,!?;:()「」『』，。！？；：（）、—…]', '', text)

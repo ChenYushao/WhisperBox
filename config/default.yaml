@@ -45,12 +45,10 @@ llm:
 
 courses:
   ziwei-astrology:
-    post_process: true
     terminology_correction: true
     pinyin_discovery: true
   board-meeting:
-    post_process: false
-    terminology_correction: false
+    terminology_correction: true
     summarize: true
 
 paths:

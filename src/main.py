@@ -134,7 +134,6 @@ def _summarize_sessions(sessions: dict, summarizer,
             else:
                 print(f"合併逐字稿: {session_name} ({len(json_files)} 個檔案)")
                 merged_transcript = _merge_transcripts(json_files)
-                merged_transcript = to_traditional(merged_transcript)
                 transcript_file.write_text(merged_transcript, encoding='utf-8')
                 print(f"✓ 逐字稿: {transcript_file}")
 
@@ -224,18 +223,27 @@ async def process_course(args):
 
         course_config = config.get_course_config(course_name)
 
-        # 後處理（CLI --no-post-process 或課程設定 post_process: false 都會跳過）
-        should_post_process = not args.no_post_process and course_config.get('post_process', True)
+        # 後處理（CLI --no-post-process 時跳過，否則一律執行）
+        should_post_process = not args.no_post_process
         if should_post_process and successful_tasks:
             post_processor = PostProcessor(course_name)
             print("\n開始後處理...")
 
+            processed_tasks = []
             for task_id, json_file in successful_tasks:
                 try:
                     processed_file = post_processor.process_transcription(json_file)
                     print(f"✓ 後處理完成: {processed_file}")
+                    # 將路徑替換為 processed JSON（供後續 summarize 使用）
+                    processed_json = Path(json_file.replace("/output/raw/", "/output/processed/"))
+                    if processed_json.exists():
+                        processed_tasks.append((task_id, str(processed_json)))
+                    else:
+                        processed_tasks.append((task_id, json_file))
                 except Exception as e:
                     print(f"✗ 後處理失敗 {task_id}: {e}")
+                    processed_tasks.append((task_id, json_file))
+            successful_tasks = processed_tasks
 
         # LLM 摘要（課程設定 summarize: true 時自動執行）
         if course_config.get('summarize') and successful_tasks:
@@ -374,14 +382,22 @@ def post_process_course(args):
 def summarize_course(args):
     course_name = args.course
     input_dir = f"courses/{course_name}/input"
+    processed_dir = Path(f"courses/{course_name}/output/processed")
     raw_dir = Path(f"courses/{course_name}/output/raw")
 
-    if not raw_dir.exists():
-        print(f"錯誤: 找不到轉錄輸出目錄 - {raw_dir}")
+    # 優先讀 processed，fallback 到 raw
+    if processed_dir.exists() and list(processed_dir.glob("*.json")):
+        source_dir = processed_dir
+        print(f"使用後處理結果: {processed_dir}")
+    elif raw_dir.exists():
+        source_dir = raw_dir
+        print(f"使用原始轉錄結果: {raw_dir}")
+    else:
+        print(f"錯誤: 找不到轉錄輸出目錄")
         print(f"請先執行: uv run python -m src.main process {course_name}")
         return 1
 
-    json_files = sorted(raw_dir.glob("*.json"))
+    json_files = sorted(source_dir.glob("*.json"))
     if not json_files:
         print("沒有找到已轉錄的 JSON 檔案")
         return 0
