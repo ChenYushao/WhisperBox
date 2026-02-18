@@ -104,7 +104,8 @@ courses/<課程名稱>/
 │   ├── raw/              # 原始轉錄結果 (.txt, .json)
 │   ├── processed/        # 後處理結果
 │   └── combined/         # 整合版本
-├── keywords/             # 專業術語庫
+├── keywords.json          # 術語校正規則（common_mistakes, regex_corrections）
+├── prompt-whisper.txt     # Whisper initial_prompt
 └── status/              # 任務狀態記錄
 ```
 
