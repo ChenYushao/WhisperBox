@@ -102,25 +102,6 @@ class PostProcessor:
         logger.info("初始化了 %d 個術語 key 的統計結構", len(key_stats))
         return key_stats
 
-    def _extract_plain_text(self, text: str) -> str:
-        """
-        從時間戳格式的文字中提取純文字
-        例如: [00:00:00 - 00:00:05] 文字內容 → 文字內容
-        """
-        # 檢查是否為時間戳格式
-        timestamp_pattern = r'\[\d{2}:\d{2}:\d{2} - \d{2}:\d{2}:\d{2}\]\s*'
-
-        if re.search(timestamp_pattern, text):
-            # 提取所有時間戳後的文字內容
-            segments = re.findall(timestamp_pattern + r'([^\[\n]+)', text)
-            # 合併所有文字段落
-            plain_text = ''.join(segment.strip() for segment in segments if segment.strip())
-            logger.info("檢測到時間戳格式，已提取純文字")
-            return plain_text
-        else:
-            # 如果不是時間戳格式，直接返回原文
-            return text
-
     def _process_segments_based_punctuation(self, json_data: Dict) -> str:
         """
         基於 JSON 轉錄數據的時間戳信息，智能生成標點符號和句子分隔
@@ -242,48 +223,39 @@ class PostProcessor:
         try:
             logger.info("開始後處理: %s", input_file)
 
-            # 檢測是否為 JSON 格式並讀取數據
+            # 讀取 JSON 格式的轉錄文件
             input_path = Path(input_file)
-            is_json_format = input_path.suffix.lower() == '.json'
+            with open(input_file, 'r', encoding='utf-8') as f:
+                json_data = json.load(f)
 
-            if is_json_format:
-                # 讀取 JSON 格式的轉錄文件
-                with open(input_file, 'r', encoding='utf-8') as f:
-                    json_data = json.load(f)
-
-                # 優先使用基於時間戳的標點符號處理
-                if json_data.get('segments'):
-                    logger.info("使用基於時間戳的標點符號處理")
-                    processed_text = self._process_segments_based_punctuation(json_data)
-                else:
-                    # 如果沒有 segments，使用原始文本
-                    processed_text = json_data.get('text', '')
+            # 優先使用基於時間戳的標點符號處理
+            if json_data.get('segments'):
+                logger.info("使用基於時間戳的標點符號處理")
+                processed_text = self._process_segments_based_punctuation(json_data)
             else:
-                # 讀取純文字格式的轉錄文件（向後兼容）
-                with open(input_file, 'r', encoding='utf-8') as f:
-                    text = f.read()
-                processed_text = self._extract_plain_text(text)
+                # 如果沒有 segments，使用原始文本
+                processed_text = json_data.get('text', '')
 
-            # 2. 基本清理（重置統計，確保多檔處理時各檔獨立）
+            # 1. 基本清理（重置統計，確保多檔處理時各檔獨立）
             self.key_usage_stats = self._initialize_key_stats()
             processed_text = self._basic_cleanup(processed_text)
 
-            # 3. 簡體轉繁體（OpenCC s2tw）
+            # 2. 簡體轉繁體（OpenCC s2tw）
             processed_text = self._s2t_convert(processed_text)
             logger.info("已執行簡體轉繁體（OpenCC s2tw）")
 
-            # 4. Regex 術語校正（組合型變體）
+            # 3. Regex 術語校正（組合型變體）
             if self.regex_corrections:
                 processed_text = self._regex_correct_terminology(processed_text)
 
-            # 5. 精確術語校正
+            # 4. 精確術語校正
             if self.course_config.get('terminology_correction', True):
                 processed_text = self._correct_terminology(processed_text)
 
-            # 6. 課程專屬 pattern corrections
+            # 5. 課程專屬 pattern corrections
             processed_text = self._pattern_corrections(processed_text)
 
-            # 7. 最終格式化
+            # 6. 最終格式化
             processed_text = self._format_text(processed_text)
 
             # 儲存處理結果
@@ -297,7 +269,7 @@ class PostProcessor:
                 f.write(processed_text)
 
             # 儲存校正後的 JSON（保留 segment 結構，text 已校正）
-            if is_json_format and json_data.get('segments'):
+            if json_data.get('segments'):
                 processed_json_data = dict(json_data)
                 processed_json_data['text'] = processed_text
                 processed_segments = []

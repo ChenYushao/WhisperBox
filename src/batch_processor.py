@@ -188,9 +188,7 @@ class BatchProcessor:
                     temp_dir, self.audio_splitter
                 )
 
-            # 步驟4: 儲存原始轉錄（raw_output_dir 已在步驟2建立）
-            Path(raw_output_dir).mkdir(parents=True, exist_ok=True)
-
+            # 步驟4: 儲存原始轉錄
             raw_output_file = f"{raw_output_dir}/{base_name}.txt"
             self.transcriber.save_transcription(
                 combined_result,

@@ -170,7 +170,7 @@ class StatusTracker:
                 'splitting': 15.0,
                 'transcribing': 70.0,
                 'combining': 85.0,
-                'post_processing': 95.0
+                'fill_gaps': 90.0,
             }
 
             base_progress = stage_progress.get(stage, 10.0)

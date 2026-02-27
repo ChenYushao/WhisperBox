@@ -169,8 +169,8 @@ async def process_course(args):
         print(f"掃描課程目錄: {input_dir}")
         tasks = processor.scan_input_directory(input_dir)
         
-        if args.files:
-            file_stems = {Path(f).stem for f in args.files}
+        file_stems = {Path(f).stem for f in args.files} if args.files else None
+        if file_stems:
             tasks = [t for t in tasks if Path(t.audio_file).stem in file_stems]
 
         if not tasks:
@@ -201,13 +201,24 @@ async def process_course(args):
             if removed:
                 print(f"已刪除 {removed} 個舊輸出檔案")
 
-        # 檢查是否需要恢復失敗的任務
+        # 恢復失敗的任務（套用相同的 --files 過濾，避免重複任務）
         if args.resume:
             failed_tasks = processor.resume_failed_tasks()
+            if file_stems:
+                failed_tasks = [t for t in failed_tasks if Path(t.audio_file).stem in file_stems]
             if failed_tasks:
                 print(f"發現 {len(failed_tasks)} 個失敗任務，將重新處理")
                 tasks.extend(failed_tasks)
-        
+
+        # 去除重複任務（同一 task_id 只跑一次，保留首次出現）
+        seen_ids: set = set()
+        deduped: list = []
+        for t in tasks:
+            if t.task_id not in seen_ids:
+                seen_ids.add(t.task_id)
+                deduped.append(t)
+        tasks = deduped
+
         # 開始批次處理
         print("開始批次轉錄處理...")
         results = await processor.process_batch(tasks)
