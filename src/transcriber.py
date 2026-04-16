@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Dict, List
 import json
 from .config import config
+from . import course_prompts
 
 logger = logging.getLogger(__name__)
 
@@ -280,16 +281,7 @@ class WhisperTranscriber(BaseTranscriber):
         if not self.course_name:
             return ''
 
-        prompt_file = Path(f"courses/{self.course_name}/prompt-whisper.txt")
-        if not prompt_file.exists():
-            raise FileNotFoundError(
-                f"課程 {self.course_name} 未找到 prompt-whisper.txt，"
-                f"請在 courses/{self.course_name}/ 下建立此檔案"
-            )
-
-        prompt = prompt_file.read_text(encoding='utf-8').strip()
-        if not prompt:
-            raise ValueError(f"prompt-whisper.txt 是空的: {prompt_file}")
+        prompt = course_prompts.load_required(self.course_name, 'prompt-whisper.txt')
 
         token_count = len(self._get_tokenizer().encode(prompt))
         if token_count > 224:

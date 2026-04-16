@@ -4,11 +4,11 @@ import re
 import time
 import urllib.request
 import urllib.error
-from pathlib import Path
 from typing import Dict, List, Optional
 
 from .config import config
 from .course_loader import load_course_module
+from . import course_prompts
 
 logger = logging.getLogger(__name__)
 
@@ -29,15 +29,9 @@ class Summarizer:
         self.chunk_size = llm_config.get('chunk_size', 2000)
         self.temperature = llm_config.get('temperature', 0.3)
         self.num_predict = llm_config.get('num_predict', 4096)
-        self.agenda_prompt = self._load_prompt('prompt-summarize.txt')
-        self.header_prompt = self._load_prompt('prompt-summarize-header.txt')
+        self.agenda_prompt = course_prompts.load_optional(course_name, 'prompt-summarize.txt')
+        self.header_prompt = course_prompts.load_optional(course_name, 'prompt-summarize-header.txt')
         self._course_summarizer = load_course_module(course_name, 'summarizer')
-
-    def _load_prompt(self, filename: str) -> Optional[str]:
-        prompt_file = Path(f"courses/{self.course_name}/{filename}")
-        if prompt_file.exists():
-            return prompt_file.read_text(encoding='utf-8').strip()
-        return None
 
     def summarize_text(self, text: str) -> str:
         """主入口：接受逐字稿文字，回傳摘要。"""

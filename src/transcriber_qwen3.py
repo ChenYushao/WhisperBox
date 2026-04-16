@@ -5,12 +5,12 @@ transcriber_qwen3.py - 使用 mlx-audio Qwen3-ASR-1.7B 轉錄中文音訊（Appl
 不使用 ForcedAligner，segments 為空，適合只需要乾淨逐字稿、不需要時間戳的場景。
 """
 import logging
-from pathlib import Path
 from typing import Dict
 
 import numpy as np
 
 from .transcriber import BaseTranscriber
+from . import course_prompts
 
 logger = logging.getLogger(__name__)
 
@@ -34,12 +34,11 @@ class Qwen3ASRTranscriber(BaseTranscriber):
     def _load_system_prompt(self) -> str:
         if not self.course_name:
             return None
-        prompt_file = Path(f"courses/{self.course_name}/prompt-qwen3.txt")
-        if not prompt_file.exists():
+        prompt = course_prompts.load_optional(self.course_name, 'prompt-qwen3.txt')
+        if prompt is None:
             logger.info("未找到 prompt-qwen3.txt，不使用 system_prompt")
-            return None
-        prompt = prompt_file.read_text(encoding='utf-8').strip()
-        logger.info("載入 system_prompt: %d 字", len(prompt))
+        else:
+            logger.info("載入 system_prompt: %d 字", len(prompt))
         return prompt
 
     def _ensure_model_loaded(self) -> None:
