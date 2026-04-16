@@ -464,6 +464,119 @@ def summarize_course(args):
     return 0 if success_count == len(sessions) else 1
 
 
+def gap_fill_course(args):
+    """對已存在的 raw JSON 重跑 fill_gaps，不重轉整檔。"""
+    course_name = args.course
+    raw_dir = Path(f"courses/{course_name}/output/raw")
+    input_dir = Path(f"courses/{course_name}/input")
+
+    if not raw_dir.exists():
+        print(f"錯誤: 找不到轉錄輸出目錄 - {raw_dir}")
+        return 1
+
+    # 建立 stem → audio path lookup（含子目錄）
+    audio_lookup = {}
+    for ext in SUPPORTED_AUDIO_FORMATS:
+        for p in input_dir.rglob(f"*{ext}"):
+            audio_lookup[p.stem] = str(p)
+
+    json_files = sorted(raw_dir.glob("*.json"))
+    if args.files:
+        file_stems = {Path(f).stem for f in args.files}
+        json_files = [f for f in json_files if f.stem in file_stems]
+
+    if not json_files:
+        print("沒有找到轉錄 JSON 檔案")
+        return 0
+
+    processor = BatchProcessor(course_name, backend=args.backend)
+    transcriber = processor.transcriber
+    if not transcriber.needs_external_split:
+        print(f"錯誤: backend {processor.backend} 不支援 gap-fill（無時間戳）")
+        return 1
+
+    success = 0
+    for json_file in json_files:
+        stem = json_file.stem
+        # 處理可能的 backend suffix（_mlx-whisper 等）
+        audio_file = audio_lookup.get(stem)
+        if audio_file is None:
+            for sep in ('_mlx-whisper', '_openai-whisper', '_qwen3-asr'):
+                if stem.endswith(sep):
+                    audio_file = audio_lookup.get(stem[:-len(sep)])
+                    break
+        if audio_file is None:
+            print(f"✗ {stem}: 找不到對應音檔")
+            continue
+
+        with open(json_file, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+        before = len(data.get('segments', []))
+
+        temp_dir = f"courses/{course_name}/temp/{stem}"
+        Path(temp_dir).mkdir(parents=True, exist_ok=True)
+        try:
+            updated = transcriber.fill_gaps(data, audio_file, temp_dir, processor.audio_splitter)
+            after = len(updated.get('segments', []))
+            with open(json_file, 'w', encoding='utf-8') as f:
+                json.dump(updated, f, ensure_ascii=False, indent=2)
+            transcriber.save_transcription(updated, str(json_file.with_suffix('.txt')), 'txt')
+            print(f"✓ {stem}: segments {before} → {after}")
+            success += 1
+        except Exception as e:
+            print(f"✗ {stem}: {e}")
+            logger.exception("gap-fill 失敗: %s", stem)
+
+    print(f"\n完成: {success}/{len(json_files)}")
+    return 0 if success == len(json_files) else 1
+
+
+def compare_backends(args):
+    """比較兩個 backend 的轉錄輸出（字數、行數、相似度）。"""
+    import difflib
+
+    course_name = args.course
+    raw_dir = Path(f"courses/{course_name}/output/raw")
+    if not raw_dir.exists():
+        print(f"錯誤: 找不到轉錄輸出目錄 - {raw_dir}")
+        return 1
+
+    if len(args.backends) != 2:
+        print("錯誤: --backends 需要恰好 2 個 backend 名稱")
+        return 1
+    a, b = args.backends
+
+    files_a = sorted(raw_dir.glob(f"*_{a}.txt"))
+    if not files_a:
+        print(f"沒有找到 {a} 的輸出檔案")
+        return 1
+
+    print(f"比較 {a} vs {b}")
+    print("-" * 60)
+    matched = 0
+    for file_a in files_a:
+        stem = file_a.stem.removesuffix(f"_{a}")
+        file_b = raw_dir / f"{stem}_{b}.txt"
+        if not file_b.exists():
+            print(f"  {stem}: {b} 缺少對應檔案，略過")
+            continue
+
+        text_a = file_a.read_text(encoding='utf-8')
+        text_b = file_b.read_text(encoding='utf-8')
+        ratio = difflib.SequenceMatcher(None, text_a, text_b).ratio()
+
+        print(f"  {stem}:")
+        print(f"    {a}: {len(text_a):,} 字 / {len(text_a.splitlines())} 行")
+        print(f"    {b}: {len(text_b):,} 字 / {len(text_b.splitlines())} 行")
+        print(f"    similarity: {ratio:.1%}, 字數差: {len(text_b) - len(text_a):+d}")
+        matched += 1
+
+    if matched == 0:
+        print(f"沒有共同檔案可比較")
+        return 1
+    return 0
+
+
 def list_courses(args):
     courses_dir = Path("courses")
     
@@ -528,6 +641,17 @@ def main():
     sum_parser.add_argument('--force', action='store_true', help='重新合併逐字稿並重新摘要')
     sum_parser.add_argument('--files', nargs='+', help='指定要摘要的檔案名稱')
 
+    # gap-fill 指令
+    gf_parser = subparsers.add_parser('gap-fill', help='對已轉錄結果重跑空洞補轉')
+    gf_parser.add_argument('course', help='課程名稱')
+    gf_parser.add_argument('--files', nargs='+', help='指定要處理的檔案名稱')
+    gf_parser.add_argument('--backend', default=None, help='使用指定 backend（預設讀 config）')
+
+    # compare 指令
+    cmp_parser = subparsers.add_parser('compare', help='比較兩個 backend 的輸出（字數/相似度）')
+    cmp_parser.add_argument('course', help='課程名稱')
+    cmp_parser.add_argument('--backends', nargs='+', required=True, help='要比較的 2 個 backend 名稱')
+
     # status 指令
     status_parser = subparsers.add_parser('status', help='查看處理狀態')
     status_parser.add_argument('--task-id', help='查看特定任務狀態')
@@ -564,6 +688,10 @@ def main():
             return post_process_course(args)
         elif args.command == 'summarize':
             return summarize_course(args)
+        elif args.command == 'gap-fill':
+            return gap_fill_course(args)
+        elif args.command == 'compare':
+            return compare_backends(args)
         elif args.command == 'status':
             show_status(args)
             return 0
