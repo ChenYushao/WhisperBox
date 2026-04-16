@@ -35,6 +35,7 @@ processing:
   temp_cleanup: false    # 是否自動清理暫存檔
   resume_on_failure: true
   cpu_threads: 1      # CPU 線程數: "auto" 使用系統核心數的一半, 或設定具體數字 (如 2, 4)
+  chunk_retry_count: 1   # 單一 chunk 轉錄失敗時的重試次數（救回臨時 GPU OOM/hallucination loop）
 
 llm:
   model: "qwen3:14b"

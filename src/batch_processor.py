@@ -156,27 +156,27 @@ class BatchProcessor:
             'stage': 'transcribing', 'total_chunks': len(chunks), 'completed_chunks': 0
         })
 
+        retry_count = self.processing_config.get('chunk_retry_count', 1)
         transcriptions = []
         failed_chunks = []
         for i, (chunk_file, start_time, end_time) in enumerate(chunks):
-            try:
-                with self._transcribe_lock:
-                    result = self.transcriber.transcribe_audio(chunk_file, start_time)
-                transcriptions.append(result)
+            result = self._transcribe_chunk_with_retry(chunk_file, start_time, i, len(chunks), retry_count)
 
-                chunk_output_file = f"{chunks_output_dir}/{base_name}_chunk_{i:03d}.txt"
-                chunk_json_file = f"{chunks_output_dir}/{base_name}_chunk_{i:03d}.json"
-                self.transcriber.save_transcription(result, chunk_output_file, 'txt')
-                self.transcriber.save_transcription(result, chunk_json_file, 'json')
-                logger.info("Chunk %d/%d 完成: %s", i + 1, len(chunks), chunk_output_file)
-
-                self.status_tracker.update_task_status(task.task_id, 'processing', {
-                    'stage': 'transcribing', 'total_chunks': len(chunks), 'completed_chunks': i + 1
-                })
-            except Exception as e:
-                logger.error("區塊轉錄失敗 %s: %s", chunk_file, e)
-                failed_chunks.append((i, start_time, end_time, str(e)))
+            if result is None:
+                failed_chunks.append((i, start_time, end_time, 'all retries exhausted'))
                 transcriptions.append({'text': '', 'segments': []})
+                continue
+
+            transcriptions.append(result)
+            chunk_output_file = f"{chunks_output_dir}/{base_name}_chunk_{i:03d}.txt"
+            chunk_json_file = f"{chunks_output_dir}/{base_name}_chunk_{i:03d}.json"
+            self.transcriber.save_transcription(result, chunk_output_file, 'txt')
+            self.transcriber.save_transcription(result, chunk_json_file, 'json')
+            logger.info("Chunk %d/%d 完成: %s", i + 1, len(chunks), chunk_output_file)
+
+            self.status_tracker.update_task_status(task.task_id, 'processing', {
+                'stage': 'transcribing', 'total_chunks': len(chunks), 'completed_chunks': i + 1
+            })
 
         # 步驟3: 合併
         self.status_tracker.update_task_status(task.task_id, 'processing', {'stage': 'combining'})
@@ -211,6 +211,26 @@ class BatchProcessor:
             )
 
         return combined_result, json_output_file
+
+    def _transcribe_chunk_with_retry(self, chunk_file: str, start_time: float,
+                                      chunk_idx: int, total: int, retry_count: int) -> Optional[Dict]:
+        """轉錄單一 chunk，失敗時依 retry_count 重試。全失敗回傳 None。"""
+        for attempt in range(retry_count + 1):
+            try:
+                with self._transcribe_lock:
+                    return self.transcriber.transcribe_audio(chunk_file, start_time)
+            except Exception as e:
+                if attempt < retry_count:
+                    logger.warning(
+                        "Chunk %d/%d 轉錄失敗（第 %d 次嘗試），重試: %s",
+                        chunk_idx + 1, total, attempt + 1, e,
+                    )
+                else:
+                    logger.error(
+                        "Chunk %d/%d 轉錄失敗（已重試 %d 次）%s: %s",
+                        chunk_idx + 1, total, retry_count, chunk_file, e,
+                    )
+        return None
 
     def _run_qwen3_path(self, task: ProcessingTask, base_name: str, raw_output_dir: str):
         """Qwen3 路徑：整檔直接轉錄，無外層切分。"""
