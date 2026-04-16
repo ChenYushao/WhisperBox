@@ -1,5 +1,6 @@
 import json
 import os
+import tempfile
 import datetime
 import threading
 from pathlib import Path
@@ -51,10 +52,27 @@ class StatusTracker:
         if self._status_cache is None:
             return
         try:
-            with open(self.status_file, 'w', encoding='utf-8') as f:
-                json.dump(self._status_cache, f, ensure_ascii=False, indent=2)
+            self._atomic_write_json(self.status_file, self._status_cache)
         except Exception as e:
             logger.error("儲存狀態檔案失敗: %s", e)
+
+    @staticmethod
+    def _atomic_write_json(path: str, data: Any) -> None:
+        """寫到同目錄的 .tmp 後 os.replace 蓋過去；POSIX 上 rename 是 atomic，避免 crash 留下半寫檔案。"""
+        dirname = os.path.dirname(path) or '.'
+        fd, tmp_path = tempfile.mkstemp(prefix='.', suffix='.tmp', dir=dirname)
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_path, path)
+        except Exception:
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+            raise
 
     def _flush_history(self) -> None:
         if not self._history_buffer:
@@ -81,9 +99,7 @@ class StatusTracker:
         try:
             if len(history_data) > MAX_HISTORY_ENTRIES:
                 history_data = history_data[-MAX_HISTORY_ENTRIES:]
-
-            with open(self.history_file, 'w', encoding='utf-8') as f:
-                json.dump(history_data, f, ensure_ascii=False, indent=2)
+            self._atomic_write_json(self.history_file, history_data)
         except Exception as e:
             logger.error("儲存歷史檔案失敗: %s", e)
 
