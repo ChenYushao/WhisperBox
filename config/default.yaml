@@ -1,6 +1,6 @@
 # WhisperBox 預設配置
 whisper:
-  backend: "mlx-whisper"  # "openai-whisper" 或 "mlx-whisper"
+  backend: "mlx-whisper"  # "openai-whisper", "mlx-whisper", 或 "qwen3-asr"（中文專用，無時間戳）
   model: "large-v3"
   language: "zh"
   task: "transcribe"

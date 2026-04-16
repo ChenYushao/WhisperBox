@@ -9,6 +9,7 @@ dependencies = [
     "pypinyin>=0.50.0",
     "opencc-python-reimplemented>=0.1.7",
     "mlx-whisper>=0.4.0",
+    "mlx-audio>=0.4.1",
 ]
 
 [project.scripts]

@@ -20,18 +20,22 @@ class ProcessingTask:
     priority: int = 0
 
 class BatchProcessor:
-    def __init__(self, course_name: str):
+    def __init__(self, course_name: str, backend: str = None, suffix: str = ''):
         self.course_name = course_name
+        self.suffix = suffix
         self.processing_config = config.get_processing_config()
         self.max_concurrent = self.processing_config.get('max_concurrent', 4)
         self.resume_on_failure = self.processing_config.get('resume_on_failure', True)
 
         self.audio_splitter = AudioSplitter()
 
-        self.backend = config.get('whisper.backend', 'openai-whisper')
+        self.backend = backend or config.get('whisper.backend', 'openai-whisper')
         if self.backend == 'mlx-whisper':
             from .transcriber_mlx import MLXWhisperTranscriber
             self.transcriber = MLXWhisperTranscriber(course_name=course_name)
+        elif self.backend == 'qwen3-asr':
+            from .transcriber_qwen3 import Qwen3ASRTranscriber
+            self.transcriber = Qwen3ASRTranscriber(course_name=course_name)
         else:
             self.transcriber = WhisperTranscriber(course_name=course_name)
         self._transcribe_lock = threading.Lock()  # Whisper model 不是 thread-safe
@@ -108,126 +112,18 @@ class BatchProcessor:
                     })
                     return existing_result
 
-            # 步驟1: 音檔切分
-            self.status_tracker.update_task_status(task.task_id, 'processing', {
-                'stage': 'splitting'
-            })
-
-            temp_dir = f"{self.course_dir}/temp/{Path(task.audio_file).stem}"
-            Path(temp_dir).mkdir(parents=True, exist_ok=True)
-
-            # split_audio 回傳 List[Tuple[file_path, start_time, end_time]]
-            chunks = self.audio_splitter.split_audio(
-                task.audio_file,
-                temp_dir
-            )
-
-            if not chunks:
-                raise RuntimeError(f"音檔切分失敗: {task.audio_file}")
-
-            # 步驟2: 轉錄處理
-            self.status_tracker.update_task_status(task.task_id, 'processing', {
-                'stage': 'transcribing',
-                'total_chunks': len(chunks),
-                'completed_chunks': 0
-            })
-
-            # 建立 chunks 輸出目錄
             base_name = Path(task.audio_file).stem
             raw_output_dir = f"{self.course_dir}/output/raw"
-            chunks_output_dir = f"{raw_output_dir}/chunks"
-            Path(chunks_output_dir).mkdir(parents=True, exist_ok=True)
 
-            transcriptions = []
-            failed_chunks = []
-            for i, (chunk_file, start_time, end_time) in enumerate(chunks):
-                try:
-                    with self._transcribe_lock:
-                        result = self.transcriber.transcribe_audio(chunk_file, start_time)
-                    transcriptions.append(result)
-
-                    # 立即保存 chunk 結果
-                    chunk_output_file = f"{chunks_output_dir}/{base_name}_chunk_{i:03d}.txt"
-                    chunk_json_file = f"{chunks_output_dir}/{base_name}_chunk_{i:03d}.json"
-
-                    self.transcriber.save_transcription(result, chunk_output_file, 'txt')
-                    self.transcriber.save_transcription(result, chunk_json_file, 'json')
-
-                    logger.info("Chunk %d/%d 完成並保存: %s",
-                                i + 1, len(chunks), chunk_output_file)
-
-                    self.status_tracker.update_task_status(task.task_id, 'processing', {
-                        'stage': 'transcribing',
-                        'total_chunks': len(chunks),
-                        'completed_chunks': i + 1
-                    })
-
-                except Exception as e:
-                    logger.error("區塊轉錄失敗 %s: %s", chunk_file, e)
-                    failed_chunks.append((i, start_time, end_time, str(e)))
-                    transcriptions.append({
-                        'text': '',
-                        'segments': [],
-                    })
-
-            # 步驟3: 合併轉錄結果
-            self.status_tracker.update_task_status(task.task_id, 'processing', {
-                'stage': 'combining'
-            })
-
-            combined_result = self.transcriber.combine_transcriptions(transcriptions)
-
-            # 步驟3.5: 補轉時間空洞
-            self.status_tracker.update_task_status(task.task_id, 'processing', {
-                'stage': 'fill_gaps'
-            })
-
-            with self._transcribe_lock:
-                combined_result = self.transcriber.fill_gaps(
-                    combined_result, task.audio_file,
-                    temp_dir, self.audio_splitter
-                )
-
-            # 步驟4: 儲存原始轉錄
-            raw_output_file = f"{raw_output_dir}/{base_name}.txt"
-            self.transcriber.save_transcription(
-                combined_result,
-                raw_output_file,
-                'txt'
-            )
-
-            # 儲存 JSON 格式（含詳細資訊）
-            json_output_file = f"{raw_output_dir}/{base_name}.json"
-            self.transcriber.save_transcription(
-                combined_result,
-                json_output_file,
-                'json'
-            )
-
-            # 步驟5: 清理暫存檔案
-            if config.get('processing.temp_cleanup', False):
-                self.audio_splitter.cleanup_chunks(chunks)
-                try:
-                    os.rmdir(temp_dir)
-                except OSError:
-                    pass
-
-            # 警告失敗的 chunks
-            if failed_chunks:
-                failed_ranges = [
-                    f"chunk {i}（{s:.0f}s-{e:.0f}s）" for i, s, e, _ in failed_chunks
-                ]
-                logger.warning(
-                    "任務 %s 有 %d 個區塊轉錄失敗，逐字稿中會有空洞: %s",
-                    task.task_id, len(failed_chunks), ', '.join(failed_ranges)
-                )
+            if self.transcriber.needs_external_split:
+                combined_result, json_output_file = self._run_whisper_path(task, base_name, raw_output_dir)
+            else:
+                combined_result, json_output_file = self._run_qwen3_path(task, base_name, raw_output_dir)
 
             # 更新狀態為完成
             self.status_tracker.update_task_status(task.task_id, 'completed', {
-                'output_file': raw_output_file,
+                'output_file': f"{raw_output_dir}/{base_name}{self.suffix}.txt",
                 'json_file': json_output_file,
-                'total_chunks': len(chunks),
-                'failed_chunks': len(failed_chunks),
                 'transcription_length': len(combined_result.get('text', ''))
             })
 
@@ -242,9 +138,98 @@ class BatchProcessor:
             logger.error("任務失敗 %s: %s", task.task_id, e)
             raise
 
+    def _run_whisper_path(self, task: ProcessingTask, base_name: str, raw_output_dir: str):
+        """Whisper 路徑：FFmpeg 切分 → chunk 轉錄 → 合併 → gap fill。"""
+        temp_dir = f"{self.course_dir}/temp/{base_name}"
+        Path(temp_dir).mkdir(parents=True, exist_ok=True)
+
+        # 步驟1: 音檔切分
+        self.status_tracker.update_task_status(task.task_id, 'processing', {'stage': 'splitting'})
+        chunks = self.audio_splitter.split_audio(task.audio_file, temp_dir)
+        if not chunks:
+            raise RuntimeError(f"音檔切分失敗: {task.audio_file}")
+
+        # 步驟2: 逐 chunk 轉錄
+        chunks_output_dir = f"{raw_output_dir}/chunks"
+        Path(chunks_output_dir).mkdir(parents=True, exist_ok=True)
+        self.status_tracker.update_task_status(task.task_id, 'processing', {
+            'stage': 'transcribing', 'total_chunks': len(chunks), 'completed_chunks': 0
+        })
+
+        transcriptions = []
+        failed_chunks = []
+        for i, (chunk_file, start_time, end_time) in enumerate(chunks):
+            try:
+                with self._transcribe_lock:
+                    result = self.transcriber.transcribe_audio(chunk_file, start_time)
+                transcriptions.append(result)
+
+                chunk_output_file = f"{chunks_output_dir}/{base_name}_chunk_{i:03d}.txt"
+                chunk_json_file = f"{chunks_output_dir}/{base_name}_chunk_{i:03d}.json"
+                self.transcriber.save_transcription(result, chunk_output_file, 'txt')
+                self.transcriber.save_transcription(result, chunk_json_file, 'json')
+                logger.info("Chunk %d/%d 完成: %s", i + 1, len(chunks), chunk_output_file)
+
+                self.status_tracker.update_task_status(task.task_id, 'processing', {
+                    'stage': 'transcribing', 'total_chunks': len(chunks), 'completed_chunks': i + 1
+                })
+            except Exception as e:
+                logger.error("區塊轉錄失敗 %s: %s", chunk_file, e)
+                failed_chunks.append((i, start_time, end_time, str(e)))
+                transcriptions.append({'text': '', 'segments': []})
+
+        # 步驟3: 合併
+        self.status_tracker.update_task_status(task.task_id, 'processing', {'stage': 'combining'})
+        combined_result = self.transcriber.combine_transcriptions(transcriptions)
+
+        # 步驟4: 補轉空洞
+        self.status_tracker.update_task_status(task.task_id, 'processing', {'stage': 'fill_gaps'})
+        with self._transcribe_lock:
+            combined_result = self.transcriber.fill_gaps(
+                combined_result, task.audio_file, temp_dir, self.audio_splitter
+            )
+
+        # 儲存
+        raw_output_file = f"{raw_output_dir}/{base_name}{self.suffix}.txt"
+        json_output_file = f"{raw_output_dir}/{base_name}{self.suffix}.json"
+        self.transcriber.save_transcription(combined_result, raw_output_file, 'txt')
+        self.transcriber.save_transcription(combined_result, json_output_file, 'json')
+
+        # 清理暫存
+        if config.get('processing.temp_cleanup', False):
+            self.audio_splitter.cleanup_chunks(chunks)
+            try:
+                os.rmdir(temp_dir)
+            except OSError:
+                pass
+
+        if failed_chunks:
+            failed_ranges = [f"chunk {i}（{s:.0f}s-{e:.0f}s）" for i, s, e, _ in failed_chunks]
+            logger.warning(
+                "任務 %s 有 %d 個區塊失敗，逐字稿中會有空洞: %s",
+                task.task_id, len(failed_chunks), ', '.join(failed_ranges)
+            )
+
+        return combined_result, json_output_file
+
+    def _run_qwen3_path(self, task: ProcessingTask, base_name: str, raw_output_dir: str):
+        """Qwen3 路徑：整檔直接轉錄，無外層切分。"""
+        self.status_tracker.update_task_status(task.task_id, 'processing', {'stage': 'transcribing'})
+
+        with self._transcribe_lock:
+            combined_result = self.transcriber.transcribe_full(task.audio_file)
+
+        Path(raw_output_dir).mkdir(parents=True, exist_ok=True)
+        raw_output_file = f"{raw_output_dir}/{base_name}{self.suffix}.txt"
+        json_output_file = f"{raw_output_dir}/{base_name}{self.suffix}.json"
+        self.transcriber.save_transcription(combined_result, raw_output_file, 'txt')
+        self.transcriber.save_transcription(combined_result, json_output_file, 'json')
+
+        return combined_result, json_output_file
+
     def _check_existing_result(self, task: ProcessingTask) -> Optional[str]:
         base_name = Path(task.audio_file).stem
-        json_output_file = f"{self.course_dir}/output/raw/{base_name}.json"
+        json_output_file = f"{self.course_dir}/output/raw/{base_name}{self.suffix}.json"
 
         if os.path.exists(json_output_file):
             try:

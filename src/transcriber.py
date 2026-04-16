@@ -2,6 +2,7 @@ import os
 import whisper
 import torch
 import logging
+from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Dict, List
 import json
@@ -13,9 +14,102 @@ GAP_THRESHOLD = 5.0   # 秒 — 低於此不補（正常停頓）
 GAP_PADDING = 2.0     # 秒 — 前後各加 padding，給 Whisper 足夠上下文
 MAX_GAP_FILLS = 20    # 最多補轉的空洞數量
 
-class WhisperTranscriber:
+
+class BaseTranscriber(ABC):
+    """所有轉錄後端的抽象基底類別。
+
+    needs_external_split = True  → Whisper 路徑：BatchProcessor 負責 FFmpeg 切分，
+                                   後端實作 transcribe_audio(chunk, start_time)
+    needs_external_split = False → Qwen3 路徑：整檔直接傳入，
+                                   後端實作 transcribe_full(audio_file)
+    """
+    needs_external_split: bool = True
+
     def __init__(self, course_name: str = None):
         self.course_name = course_name
+        self.language = config.get('whisper.language', 'zh')
+
+    @abstractmethod
+    def _ensure_model_loaded(self) -> None: ...
+
+    # ── 共用：儲存轉錄結果 ──
+
+    def save_transcription(self, result: Dict, output_file: str, format_type: str = 'txt') -> None:
+        output_path = Path(output_file)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+
+        if format_type == 'txt':
+            self._save_as_txt(result, output_file)
+        elif format_type == 'json':
+            self._save_as_json(result, output_file)
+        elif format_type == 'srt':
+            self._save_as_srt(result, output_file)
+        elif format_type == 'vtt':
+            self._save_as_vtt(result, output_file)
+        else:
+            raise ValueError(f"不支援的輸出格式: {format_type}")
+
+    def _save_as_txt(self, result: Dict, output_file: str) -> None:
+        with open(output_file, 'w', encoding='utf-8') as f:
+            segments = result.get('segments', [])
+            if segments:
+                for segment in segments:
+                    start_time = self._format_timestamp_simple(segment.get('start', 0))
+                    end_time = self._format_timestamp_simple(segment.get('end', 0))
+                    text = segment.get('text', '').strip()
+                    if text:
+                        f.write(f"[{start_time} - {end_time}] {text}\n\n")
+            else:
+                f.write(result.get('text', ''))
+
+    def _save_as_json(self, result: Dict, output_file: str) -> None:
+        with open(output_file, 'w', encoding='utf-8') as f:
+            json.dump(result, f, ensure_ascii=False, indent=2)
+
+    def _save_as_srt(self, result: Dict, output_file: str) -> None:
+        with open(output_file, 'w', encoding='utf-8') as f:
+            for i, segment in enumerate(result.get('segments', []), 1):
+                start_time = self._format_timestamp(segment['start'])
+                end_time = self._format_timestamp(segment['end'])
+                text = segment['text'].strip()
+                f.write(f"{i}\n{start_time} --> {end_time}\n{text}\n\n")
+
+    def _save_as_vtt(self, result: Dict, output_file: str) -> None:
+        with open(output_file, 'w', encoding='utf-8') as f:
+            f.write("WEBVTT\n\n")
+            for segment in result.get('segments', []):
+                start_time = self._format_timestamp(segment['start'], vtt=True)
+                end_time = self._format_timestamp(segment['end'], vtt=True)
+                text = segment['text'].strip()
+                f.write(f"{start_time} --> {end_time}\n{text}\n\n")
+
+    def _format_timestamp(self, total_seconds: float, vtt: bool = False) -> str:
+        hours = int(total_seconds // 3600)
+        minutes = int((total_seconds % 3600) // 60)
+        secs = total_seconds % 60
+        if vtt:
+            return f"{hours:02d}:{minutes:02d}:{secs:06.3f}"
+        else:
+            return f"{hours:02d}:{minutes:02d}:{secs:06.3f}".replace('.', ',')
+
+    def _format_timestamp_simple(self, total_seconds: float) -> str:
+        hours = int(total_seconds // 3600)
+        minutes = int((total_seconds % 3600) // 60)
+        secs = int(total_seconds % 60)
+        return f"{hours:02d}:{minutes:02d}:{secs:02d}"
+
+    # ── Whisper 路徑預設介面（needs_external_split=False 的後端不需實作）──
+
+    def fill_gaps(self, combined_result: Dict, audio_file: str,
+                  temp_dir: str, audio_splitter) -> Dict:
+        """預設 passthrough；Whisper 路徑後端覆寫此方法。"""
+        return combined_result
+
+class WhisperTranscriber(BaseTranscriber):
+    needs_external_split: bool = True
+
+    def __init__(self, course_name: str = None):
+        super().__init__(course_name)
         self.whisper_config = config.get_whisper_config()
         self.model_name = self.whisper_config.get('model', 'large-v3')
         self.language = self.whisper_config.get('language', 'zh')
@@ -320,82 +414,3 @@ class WhisperTranscriber:
         )
         return combined_result
 
-    def save_transcription(self, result: Dict, output_file: str, format_type: str = 'txt') -> None:
-        output_path = Path(output_file)
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-
-        if format_type == 'txt':
-            self._save_as_txt(result, output_file)
-        elif format_type == 'json':
-            self._save_as_json(result, output_file)
-        elif format_type == 'srt':
-            self._save_as_srt(result, output_file)
-        elif format_type == 'vtt':
-            self._save_as_vtt(result, output_file)
-        else:
-            raise ValueError(f"不支援的輸出格式: {format_type}")
-
-    def _save_as_txt(self, result: Dict, output_file: str) -> None:
-        with open(output_file, 'w', encoding='utf-8') as f:
-            # 檢查是否有 segments 資訊，如果有就使用時間戳格式
-            segments = result.get('segments', [])
-            if segments:
-                # 使用時間戳格式
-                for segment in segments:
-                    start_time = self._format_timestamp_simple(segment.get('start', 0))
-                    end_time = self._format_timestamp_simple(segment.get('end', 0))
-                    text = segment.get('text', '').strip()
-
-                    if text:  # 只輸出有內容的段落
-                        f.write(f"[{start_time} - {end_time}] {text}\n\n")
-            else:
-                # 備用方案：使用純文字
-                f.write(result.get('text', ''))
-
-    def _save_as_json(self, result: Dict, output_file: str) -> None:
-        with open(output_file, 'w', encoding='utf-8') as f:
-            json.dump(result, f, ensure_ascii=False, indent=2)
-
-    def _save_as_srt(self, result: Dict, output_file: str) -> None:
-        with open(output_file, 'w', encoding='utf-8') as f:
-            for i, segment in enumerate(result.get('segments', []), 1):
-                start_time = self._format_timestamp(segment['start'])
-                end_time = self._format_timestamp(segment['end'])
-                text = segment['text'].strip()
-
-                f.write(f"{i}\n")
-                f.write(f"{start_time} --> {end_time}\n")
-                f.write(f"{text}\n\n")
-
-    def _save_as_vtt(self, result: Dict, output_file: str) -> None:
-        with open(output_file, 'w', encoding='utf-8') as f:
-            f.write("WEBVTT\n\n")
-
-            for segment in result.get('segments', []):
-                start_time = self._format_timestamp(segment['start'], vtt=True)
-                end_time = self._format_timestamp(segment['end'], vtt=True)
-                text = segment['text'].strip()
-
-                f.write(f"{start_time} --> {end_time}\n")
-                f.write(f"{text}\n\n")
-
-    def _format_timestamp(self, total_seconds: float, vtt: bool = False) -> str:
-        hours = int(total_seconds // 3600)
-        minutes = int((total_seconds % 3600) // 60)
-        secs = total_seconds % 60
-
-        if vtt:
-            return f"{hours:02d}:{minutes:02d}:{secs:06.3f}"
-        else:
-            return f"{hours:02d}:{minutes:02d}:{secs:06.3f}".replace('.', ',')
-
-    def _format_timestamp_simple(self, total_seconds: float) -> str:
-        """
-        簡化的時間戳格式，用於 TXT 檔案
-        格式: HH:MM:SS
-        """
-        hours = int(total_seconds // 3600)
-        minutes = int((total_seconds % 3600) // 60)
-        secs = int(total_seconds % 60)
-
-        return f"{hours:02d}:{minutes:02d}:{secs:02d}"

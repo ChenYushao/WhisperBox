@@ -161,9 +161,23 @@ async def process_course(args):
         print(f"錯誤: 課程目錄不存在 - {input_dir}")
         return 1
     
+    backends = getattr(args, 'backends', None) or [None]
+
+    for backend in backends:
+        if backend:
+            print(f"\n{'='*40}\nBackend: {backend}\n{'='*40}")
+        await _process_course_with_backend(args, course_name, input_dir, backend)
+
+    return 0
+
+
+async def _process_course_with_backend(args, course_name: str, input_dir: str, backend: str):
+    backends = getattr(args, 'backends', None) or []
+    suffix = f'_{backend}' if backends and backend else ''
+
     # 初始化處理器
-    processor = BatchProcessor(course_name)
-    
+    processor = BatchProcessor(course_name, backend=backend, suffix=suffix)
+
     try:
         # 掃描輸入目錄
         print(f"掃描課程目錄: {input_dir}")
@@ -246,7 +260,7 @@ async def process_course(args):
                     processed_file = post_processor.process_transcription(json_file)
                     print(f"✓ 後處理完成: {processed_file}")
                     # 將路徑替換為 processed JSON（供後續 summarize 使用）
-                    processed_json = Path(json_file.replace("/output/raw/", "/output/processed/"))
+                    processed_json = Path(f"courses/{course_name}/output/processed/{Path(json_file).stem}.json")
                     if processed_json.exists():
                         processed_tasks.append((task_id, str(processed_json)))
                     else:
@@ -501,6 +515,7 @@ def main():
     process_parser.add_argument('--resume', action='store_true', help='恢復失敗的任務')
     process_parser.add_argument('--force', action='store_true', help='強制重新轉錄（刪除已存在的輸出檔案）')
     process_parser.add_argument('--files', nargs='+', help='指定要處理的音檔名稱（不需完整路徑）')
+    process_parser.add_argument('--backends', nargs='+', help='依序跑多個 backend 並比較產出（如 mlx-whisper qwen3-asr）')
     
     # post-process 指令
     pp_parser = subparsers.add_parser('post-process', help='只執行後處理（術語校正等）')

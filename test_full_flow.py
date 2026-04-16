@@ -170,11 +170,12 @@ async def main():
         results = await batch_processor.process_batch([task])
         transcription_time = time.time() - start_time
         
-        if task_id not in results or results[task_id].startswith("錯誤:"):
-            print(f"✗ 轉錄失敗: {results.get(task_id, '未知錯誤')}")
+        if task_id not in results or not results[task_id]['success']:
+            err = results[task_id]['error'] if task_id in results else '未知錯誤'
+            print(f"✗ 轉錄失敗: {err}")
             return
-        
-        raw_file = results[task_id]
+
+        raw_file = results[task_id]['output']
         print(f"✓ 轉錄完成，耗時: {transcription_time:.1f} 秒")
         print(f"  原始結果: {raw_file}")
         
