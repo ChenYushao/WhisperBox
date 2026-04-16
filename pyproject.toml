@@ -3,13 +3,15 @@ name = "whisperbox"
 version = "1.0.0"
 requires-python = ">=3.10"
 dependencies = [
+    # openai-whisper 使用 YYYYMMDD 日期版本號，不套用 semver 上界
     "openai-whisper>=20231117",
-    "torch>=2.0.0",
-    "PyYAML>=6.0",
-    "pypinyin>=0.50.0",
-    "opencc-python-reimplemented>=0.1.7",
-    "mlx-whisper>=0.4.0",
-    "mlx-audio>=0.4.1",
+    "torch>=2.0.0,<3.0.0",
+    "PyYAML>=6.0,<7.0",
+    "pypinyin>=0.50.0,<1.0",
+    "opencc-python-reimplemented>=0.1.7,<1.0",
+    # mlx-whisper / mlx-audio 為 0.x 活躍變更，鎖到下個 minor 避免破壞
+    "mlx-whisper>=0.4.0,<0.5",
+    "mlx-audio>=0.4.1,<0.5",
 ]
 
 [project.scripts]

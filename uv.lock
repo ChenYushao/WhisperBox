@@ -2001,11 +2001,11 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "mlx-audio", specifier = ">=0.4.1" },
-    { name = "mlx-whisper", specifier = ">=0.4.0" },
+    { name = "mlx-audio", specifier = ">=0.4.1,<0.5" },
+    { name = "mlx-whisper", specifier = ">=0.4.0,<0.5" },
     { name = "openai-whisper", specifier = ">=20231117" },
-    { name = "opencc-python-reimplemented", specifier = ">=0.1.7" },
-    { name = "pypinyin", specifier = ">=0.50.0" },
-    { name = "pyyaml", specifier = ">=6.0" },
-    { name = "torch", specifier = ">=2.0.0" },
+    { name = "opencc-python-reimplemented", specifier = ">=0.1.7,<1.0" },
+    { name = "pypinyin", specifier = ">=0.50.0,<1.0" },
+    { name = "pyyaml", specifier = ">=6.0,<7.0" },
+    { name = "torch", specifier = ">=2.0.0,<3.0.0" },
 ]
