@@ -13,8 +13,8 @@ logger = logging.getLogger(__name__)
 MAX_HISTORY_ENTRIES = 1000
 
 class StatusTracker:
-    def __init__(self):
-        self.status_dir = config.get('paths.status_dir', 'status')
+    def __init__(self, status_dir: str = None):
+        self.status_dir = status_dir or config.get('paths.status_dir', 'status')
         Path(self.status_dir).mkdir(parents=True, exist_ok=True)
 
         self.status_file = os.path.join(self.status_dir, 'processing_status.json')
