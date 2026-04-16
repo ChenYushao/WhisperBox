@@ -32,6 +32,61 @@ class BaseTranscriber(ABC):
     @abstractmethod
     def _ensure_model_loaded(self) -> None: ...
 
+    def _backend_label(self) -> str:
+        return self.__class__.__name__
+
+    def _after_transcribe(self) -> None:
+        """子類可選 hook：清 GPU cache 等。預設 no-op。"""
+        pass
+
+    # ── 轉錄 template method（兩條路徑共用框架）──
+
+    def transcribe_audio(self, audio_file: str, start_time: float = 0.0) -> Dict:
+        """Whisper 路徑：對切好的 chunk 轉錄。子類實作 _do_transcribe_chunk。"""
+        self._ensure_model_loaded()
+        label = self._backend_label()
+        try:
+            logger.info("開始轉錄 (%s): %s", label, audio_file)
+            result = self._do_transcribe_chunk(audio_file, start_time)
+            adjusted = self._adjust_timestamps(result, start_time)
+            self._after_transcribe()
+            logger.info("轉錄完成 (%s): %s", label, audio_file)
+            return adjusted
+        except Exception as e:
+            logger.error("轉錄失敗 (%s) %s: %s", label, audio_file, e)
+            raise
+
+    def transcribe_full(self, audio_file: str) -> Dict:
+        """整檔路徑：直接餵整個音檔。子類實作 _do_transcribe_full。"""
+        self._ensure_model_loaded()
+        label = self._backend_label()
+        try:
+            logger.info("開始轉錄 (%s): %s", label, audio_file)
+            result = self._do_transcribe_full(audio_file)
+            self._after_transcribe()
+            logger.info("轉錄完成 (%s): %s", label, audio_file)
+            return result
+        except Exception as e:
+            logger.error("轉錄失敗 (%s) %s: %s", label, audio_file, e)
+            raise
+
+    def _do_transcribe_chunk(self, audio_file: str, start_time: float) -> Dict:
+        raise NotImplementedError(f"{self._backend_label()} 不支援 chunk 轉錄路徑")
+
+    def _do_transcribe_full(self, audio_file: str) -> Dict:
+        raise NotImplementedError(f"{self._backend_label()} 不支援整檔轉錄路徑")
+
+    def _adjust_timestamps(self, result: Dict, start_offset: float) -> Dict:
+        if start_offset == 0.0:
+            return result
+        for segment in result.get('segments', []):
+            segment['start'] += start_offset
+            segment['end'] += start_offset
+            for word in segment.get('words', []):
+                word['start'] += start_offset
+                word['end'] += start_offset
+        return result
+
     # ── 共用：儲存轉錄結果 ──
 
     def save_transcription(self, result: Dict, output_file: str, format_type: str = 'txt') -> None:
@@ -203,41 +258,23 @@ class WhisperTranscriber(BaseTranscriber):
             logger.error("載入 Whisper 模型失敗: %s", e)
             raise
 
-    def transcribe_audio(self, audio_file: str, start_time: float = 0.0) -> Dict:
-        self._ensure_model_loaded()
-        try:
-            logger.info("開始轉錄: %s", audio_file)
-
-            # Whisper 轉錄選項
-            hall_thresh = self.whisper_config.get('hallucination_silence_threshold')
-            options = {
-                'language': self.language,
-                'task': self.task,
-                'fp16': self.fp16,
-                'verbose': False,
-                'word_timestamps': True,
-                'initial_prompt': self._initial_prompt,
-                # 解碼參數
-                'beam_size': self.whisper_config.get('beam_size', 5),
-                'patience': self.whisper_config.get('patience', 1.0),
-                'compression_ratio_threshold': self.whisper_config.get('compression_ratio_threshold', 2.4),
-                'logprob_threshold': self.whisper_config.get('logprob_threshold', -1.0),
-                'no_speech_threshold': self.whisper_config.get('no_speech_threshold', 0.6),
-                'hallucination_silence_threshold': hall_thresh,
-            }
-
-            # 執行轉錄
-            result = self.model.transcribe(audio_file, **options)
-
-            # 調整時間戳
-            adjusted_result = self._adjust_timestamps(result, start_time)
-
-            logger.info("轉錄完成: %s", audio_file)
-            return adjusted_result
-
-        except Exception as e:
-            logger.error("轉錄失敗 %s: %s", audio_file, e)
-            raise
+    def _do_transcribe_chunk(self, audio_file: str, start_time: float) -> Dict:
+        hall_thresh = self.whisper_config.get('hallucination_silence_threshold')
+        options = {
+            'language': self.language,
+            'task': self.task,
+            'fp16': self.fp16,
+            'verbose': False,
+            'word_timestamps': True,
+            'initial_prompt': self._initial_prompt,
+            'beam_size': self.whisper_config.get('beam_size', 5),
+            'patience': self.whisper_config.get('patience', 1.0),
+            'compression_ratio_threshold': self.whisper_config.get('compression_ratio_threshold', 2.4),
+            'logprob_threshold': self.whisper_config.get('logprob_threshold', -1.0),
+            'no_speech_threshold': self.whisper_config.get('no_speech_threshold', 0.6),
+            'hallucination_silence_threshold': hall_thresh,
+        }
+        return self.model.transcribe(audio_file, **options)
 
     def _get_initial_prompt(self) -> str:
         if not self.course_name:
@@ -272,22 +309,6 @@ class WhisperTranscriber(BaseTranscriber):
                 multilingual=True, language='zh'
             )
         return self._tokenizer
-
-    def _adjust_timestamps(self, result: Dict, start_offset: float) -> Dict:
-        if start_offset == 0.0:
-            return result
-
-        # 調整片段時間戳
-        for segment in result.get('segments', []):
-            segment['start'] += start_offset
-            segment['end'] += start_offset
-
-            # 調整詞彙時間戳
-            for word in segment.get('words', []):
-                word['start'] += start_offset
-                word['end'] += start_offset
-
-        return result
 
     def combine_transcriptions(self, transcriptions: List[Dict]) -> Dict:
         combined_segments = []

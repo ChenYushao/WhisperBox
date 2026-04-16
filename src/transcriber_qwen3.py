@@ -54,47 +54,38 @@ class Qwen3ASRTranscriber(BaseTranscriber):
             logger.error("Qwen3-ASR 模型載入失敗: %s", e)
             raise
 
-    def transcribe_full(self, audio_file: str) -> Dict:
-        """整檔轉錄入口（Qwen3 路徑）。內部自行切成 2 分鐘子 chunk。"""
-        self._ensure_model_loaded()
-        try:
-            import mlx.core as mx
-            from mlx_audio.stt.utils import load_audio
-            from mlx_audio.stt.models.qwen3_asr.qwen3_asr import split_audio_into_chunks
+    def _do_transcribe_full(self, audio_file: str) -> Dict:
+        """整檔轉錄。內部自行切成 2 分鐘子 chunk。"""
+        from mlx_audio.stt.utils import load_audio
+        from mlx_audio.stt.models.qwen3_asr.qwen3_asr import split_audio_into_chunks
 
-            logger.info("開始轉錄 (Qwen3-ASR): %s", audio_file)
+        audio_np = np.array(load_audio(audio_file))
+        chunks = split_audio_into_chunks(audio_np, sr=16000, chunk_duration=_CHUNK_DURATION)
+        logger.info("分為 %d 個子 chunk", len(chunks))
 
-            audio_np = np.array(load_audio(audio_file))
-            chunks = split_audio_into_chunks(audio_np, sr=16000, chunk_duration=_CHUNK_DURATION)
-            logger.info("分為 %d 個子 chunk", len(chunks))
+        generate_kwargs = dict(
+            language="Chinese",
+            max_tokens=8192,
+            temperature=0.0,
+            repetition_penalty=1.1,
+            repetition_context_size=100,
+            verbose=False,
+        )
+        if self._system_prompt:
+            generate_kwargs["system_prompt"] = self._system_prompt
 
-            texts = []
-            for i, (chunk_audio, _) in enumerate(chunks):
-                logger.info("轉錄子 chunk %d/%d ...", i + 1, len(chunks))
-                generate_kwargs = dict(
-                    language="Chinese",
-                    max_tokens=8192,
-                    temperature=0.0,
-                    repetition_penalty=1.1,
-                    repetition_context_size=100,
-                    verbose=False,
-                )
-                if self._system_prompt:
-                    generate_kwargs["system_prompt"] = self._system_prompt
-                result = self._asr_model.generate(chunk_audio, **generate_kwargs)
-                texts.append(result.text.strip())
+        texts = []
+        for i, (chunk_audio, _) in enumerate(chunks):
+            logger.info("轉錄子 chunk %d/%d ...", i + 1, len(chunks))
+            result = self._asr_model.generate(chunk_audio, **generate_kwargs)
+            texts.append(result.text.strip())
 
-            mx.clear_cache()
+        return {
+            "text": "\n".join(t for t in texts if t),
+            "segments": [],
+            "language": self.language,
+        }
 
-            combined_text = "\n".join(t for t in texts if t)
-            logger.info("轉錄完成 (Qwen3-ASR): %s", audio_file)
-
-            return {
-                "text": combined_text,
-                "segments": [],
-                "language": self.language,
-            }
-
-        except Exception as e:
-            logger.error("轉錄失敗 %s: %s", audio_file, e)
-            raise
+    def _after_transcribe(self) -> None:
+        import mlx.core as mx
+        mx.clear_cache()
